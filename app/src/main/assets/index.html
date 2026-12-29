@@ -341,14 +341,14 @@ body {
 .q-text { font-size: 14.5px; font-weight: 600; margin-bottom: 10px; }
 
 @media (max-width: 920px) {
-  .layout { grid-template-columns: 1fr; }
+  .layout, .layout.sidebar-hidden { display: block; grid-template-columns: 1fr; }
   .sidebar {
     position: fixed; left: 0; top: 58px; bottom: 0; width: 86%; max-width: 340px;
     z-index: 35; box-shadow: 12px 0 36px rgba(0,0,0,0.7);
   }
   .layout.sidebar-hidden .sidebar { transform: translateX(-105%); }
   .scene-strip { grid-template-columns: repeat(2, 1fr); }
-  .main { padding: 12px; }
+  .main { padding: 12px; width: 100%; min-width: 0; max-width: 100%; }
   .brand-sub { display: none; }
 }
 
@@ -383,7 +383,9 @@ body {
 @media (max-width: 640px) {
   .topbar { padding: 0 10px; gap: 8px; }
   .brand-title { font-size: 13.5px; }
-  .brand-badge { font-size: 10.5px; padding: 3px 6px; }
+  .brand-badge { display: none; }
+  .top-actions { gap: 6px; flex-shrink: 0; }
+  .top-actions .btn, .progress-pill { white-space: nowrap; }
   .progress-mini { display: none; }
   .session-h1 { font-size: 17px; }
   .caption-bar { font-size: 11px; padding: 5px 8px; bottom: 6px; left: 3%; right: 3%; }
