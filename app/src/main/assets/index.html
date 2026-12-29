@@ -484,7 +484,6 @@ body {
               <div class="chapter-tick" style="left:25%"></div>
               <div class="chapter-tick" style="left:50%"></div>
               <div class="chapter-tick" style="left:75%"></div>
-              <div id="quizPin" class="quiz-pin" style="left:78%"></div>
             </div>
           </div>
           <div class="ctrl-row">
@@ -586,6 +585,21 @@ body {
     }
     if (line) ctx.fillText(line, x, cy);
     return cy + lineH;
+  }
+
+  function wrappedLineCount(ctx, text, maxW) {
+    const words = String(text || '').split(' ');
+    let line = '', lines = 0;
+    for (const word of words) {
+      const test = line ? line + ' ' + word : word;
+      if (ctx.measureText(test).width > maxW && line) {
+        lines++;
+        line = word;
+      } else {
+        line = test;
+      }
+    }
+    return lines + (line ? 1 : 0);
   }
 
   function drawGlowCircle(ctx, x, y, r, color) {
@@ -1544,8 +1558,14 @@ body {
       ctx.fillText(`${session.pages || ''}  |  Scene ${sceneIdx + 1}/${(session.scenes || []).length}`, 934, 32);
 
       // Scene Heading
-      ctx.fillStyle = C.text; ctx.font = 'bold 21px sans-serif'; ctx.textAlign = 'left';
-      ctx.fillText(scene.heading, 24, 62);
+      ctx.fillStyle = C.text; ctx.textAlign = 'left';
+      let headingFontSize = 21;
+      ctx.font = `bold ${headingFontSize}px sans-serif`;
+      while (headingFontSize > 14 && ctx.measureText(scene.heading).width > 912) {
+        headingFontSize--;
+        ctx.font = `bold ${headingFontSize}px sans-serif`;
+      }
+      ctx.fillText(scene.heading, 24, 62, 912);
 
       // Left Whiteboard Teaching Column (x: 24..542)
       ctx.fillStyle = C.cyan; ctx.font = '600 14px sans-serif';
@@ -1560,16 +1580,39 @@ body {
       wrapText(ctx, session.formula, 36, 141, 494, 16);
 
       // Progressive Chalk-Reveal Bullet Points
-      let by = 192;
       const bullets = scene.bullets || [];
+      const trapText = '⚡ ' + session.trap;
+      ctx.font = activeBullet === 99 ? 'bold 12px sans-serif' : '12px sans-serif';
+      const trapLines = wrappedLineCount(ctx, trapText, 496);
+      const trapHeight = Math.max(48, Math.min(92, 18 + trapLines * 16));
+      const trapTopY = 446 - trapHeight;
+      const bulletLayouts = [
+        { fontSize: 14.5, lineH: 20, gap: 12 },
+        { fontSize: 13.5, lineH: 18, gap: 9 },
+        { fontSize: 12.5, lineH: 16, gap: 7 },
+        { fontSize: 11.5, lineH: 15, gap: 6 }
+      ];
+      let bulletLayout = bulletLayouts[bulletLayouts.length - 1];
+      for (const layout of bulletLayouts) {
+        ctx.font = `${layout.fontSize}px sans-serif`;
+        const totalHeight = bullets.reduce((height, bullet) =>
+          height + wrappedLineCount(ctx, bullet, 490) * layout.lineH + layout.gap, 0);
+        bulletLayout = layout;
+        if (totalHeight <= trapTopY - 10 - 192) break;
+      }
+      let by = 192;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(24, 172, 518, Math.max(0, trapTopY - 10 - 172));
+      ctx.clip();
       bullets.forEach((b, i) => {
         const threshold = i * 0.16;
         const alpha = activeBullet === i ? 1 : activeBullet >= 0 ? (i < activeBullet ? 0.88 : 0.24) : activeBullet === -1 ? 0.24 : Math.max(0.18, Math.min(1, (sceneProgress - threshold + 0.25) * 4));
         ctx.save();
         ctx.globalAlpha = alpha;
         if (activeBullet === i) {
-          const lines = Math.max(1, Math.ceil(ctx.measureText(b).width / 470));
-          roundRect(ctx, 26, by - 19, 512, Math.max(40, lines * 21 + 13), 9);
+          const lines = wrappedLineCount(ctx, b, 490);
+          roundRect(ctx, 26, by - 19, 512, Math.max(40, lines * bulletLayout.lineH + 13), 9);
           ctx.fillStyle = 'rgba(88,196,221,0.16)'; ctx.fill();
           ctx.strokeStyle = C.cyan; ctx.lineWidth = 1.6; ctx.stroke();
           ctx.shadowColor = C.cyan; ctx.shadowBlur = 12;
@@ -1577,18 +1620,19 @@ body {
         drawGlowCircle(ctx, 34, by - 4, 4.5, i === bullets.length - 1 ? C.amber : C.cyan);
         if (activeBullet === i) drawGlowCircle(ctx, 34, by - 4, 4.5, C.amber);
         ctx.fillStyle = C.text;
-        ctx.font = '14.5px sans-serif';
-        by = wrapText(ctx, b, 48, by, 490, 21) + 10;
+        ctx.font = `${bulletLayout.fontSize}px sans-serif`;
+        by = wrapText(ctx, b, 48, by, 490, bulletLayout.lineH) + bulletLayout.gap;
         ctx.restore();
       });
+      ctx.restore();
 
       // Exam Trap Callout Box at bottom left
-      roundRect(ctx, 24, 390, 518, 52, 9);
+      roundRect(ctx, 24, trapTopY, 518, trapHeight, 9);
       const trapActive = activeBullet === 99;
       ctx.fillStyle = trapActive ? 'rgba(255,107,107,0.26)' : 'rgba(255,107,107,0.11)'; ctx.fill();
       ctx.strokeStyle = trapActive ? C.coral : 'rgba(255,107,107,0.48)'; ctx.lineWidth = trapActive ? 2.4 : 1.3; ctx.stroke();
       ctx.fillStyle = trapActive ? '#ffffff' : '#ffd0d0'; ctx.font = trapActive ? 'bold 12px sans-serif' : '12px sans-serif';
-      wrapText(ctx, '⚡ ' + session.trap, 36, 408, 496, 16);
+      wrapText(ctx, trapText, 36, trapTopY + 18, 496, 16);
 
       // Right Panel Animated Visual
       drawDiagram(ctx, session.visual, animTime, sceneIdx, session);
@@ -1642,6 +1686,10 @@ body {
   let activeStage = 0;
   let lastFrame = performance.now();
   let animTime = 0;
+  let lastRenderMs = 0;
+  let needsRedraw = true;
+  let frameHandle = null;
+  let idleTimer = null;
 
   const $ = id => document.getElementById(id);
   const boardCanvas = $('boardCanvas');
@@ -1656,6 +1704,8 @@ body {
       state.scores = s.scores || {};
       state.notesText = s.notesText || {};
       state.sessionIdx = typeof s.sessionIdx === 'number' ? s.sessionIdx : 0;
+      state.sceneIdx = typeof s.sceneIdx === 'number' ? s.sceneIdx : 0;
+      state.segIdx = typeof s.segIdx === 'number' ? s.segIdx : 0;
     } catch (e) {}
   }
   function saveProgress() {
@@ -1664,9 +1714,34 @@ body {
         completed: state.completed,
         scores: state.scores,
         notesText: state.notesText,
-        sessionIdx: state.sessionIdx
+        sessionIdx: state.sessionIdx,
+        sceneIdx: state.sceneIdx,
+        segIdx: state.segIdx
       }));
     } catch (e) {}
+  }
+
+  function scheduleTick() {
+    if (document.hidden || !DATA.length) return;
+    if (state.playing) {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = null;
+      if (frameHandle === null) frameHandle = requestAnimationFrame(tick);
+    } else if (needsRedraw) {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = null;
+      if (frameHandle === null) frameHandle = requestAnimationFrame(tick);
+    } else if (idleTimer === null && frameHandle === null) {
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (!document.hidden && frameHandle === null) frameHandle = requestAnimationFrame(tick);
+      }, Math.max(0, 83 - (performance.now() - lastRenderMs) - 16));
+    }
+  }
+
+  function requestRedraw() {
+    needsRedraw = true;
+    scheduleTick();
   }
 
   function showToast(msg) {
@@ -1708,6 +1783,11 @@ body {
     state.segIdx = Math.max(0, Math.min(Math.max(0, segs.length - 1), segIdx));
     state.virtualTime = state.sceneIdx * SCENE_VIRTUAL_SEC +
       (state.segIdx / Math.max(1, segs.length)) * SCENE_VIRTUAL_SEC;
+    const seg = segs[state.segIdx];
+    activeBullet = seg && Number.isInteger(seg.bullet) ? seg.bullet : -2;
+    activeStage = seg && Number.isInteger(seg.stage) ? seg.stage : 0;
+    saveProgress();
+    requestRedraw();
   }
 
   function stopSpeech() {
@@ -1746,6 +1826,8 @@ body {
     const segs = getSceneSegments(sc);
     if (state.segIdx + 1 < segs.length) {
       state.segIdx++;
+      saveProgress();
+      requestRedraw();
       playCurrentSegment();
       return;
     }
@@ -1798,6 +1880,7 @@ body {
     segAdvanceTimer = null;
     activeBullet = Number.isInteger(seg.bullet) ? seg.bullet : -2;
     activeStage = Number.isInteger(seg.stage) ? seg.stage : 0;
+    requestRedraw();
     segEstMs = segmentDurationMs(seg.text);
     segStartMs = state.voiceOn ? 0 : performance.now();
     updateCaptionAndChips();
@@ -1817,7 +1900,7 @@ body {
     }, watchdog);
     if (BRIDGE) {
       try {
-        BRIDGE.speak(s.id, state.sceneIdx, seg.text, state.speed);
+        BRIDGE.speak(state.courseId, s.id, state.sceneIdx, state.segIdx, seg.text, state.speed);
       } catch (e) {
         isSpeaking = false;
         scheduleSegmentAdvance(gen, 0);
@@ -1850,18 +1933,29 @@ body {
     playCurrentSegment();
   }
 
-  function applyCoursePack(pack, labelName) {
+  function applyCoursePack(pack, labelName, courseFile = '') {
     COURSE = pack;
     DATA = pack.sessions || [];
     state.courseId = pack.course_id || 'course';
     loadProgress(state.courseId);
-    if (state.sessionIdx >= DATA.length) state.sessionIdx = 0;
-    state.sceneIdx = 0;
-    state.segIdx = 0;
+    state.sessionIdx = Math.max(0, Math.min(Math.max(0, DATA.length - 1), state.sessionIdx));
+    const restoredSession = DATA[state.sessionIdx];
+    const restoredSceneIdx = restoredSession
+      ? Math.max(0, Math.min(Math.max(0, restoredSession.scenes.length - 1), state.sceneIdx))
+      : 0;
+    const restoredSegments = restoredSession && restoredSession.scenes[restoredSceneIdx]
+      ? getSceneSegments(restoredSession.scenes[restoredSceneIdx])
+      : [];
+    const restoredSegIdx = Math.max(0, Math.min(Math.max(0, restoredSegments.length - 1), state.segIdx));
+    const selectedFile = courseFile || labelName;
+    if (selectedFile) {
+      try { localStorage.setItem('last_course_file', selectedFile); } catch (e) {}
+    }
     $('courseTitleTop').textContent = pack.title || 'Coursera Tutor';
     $('courseSubTop').textContent = pack.subtitle || (DATA.length + ' sessions · Piper AI Voice');
     refreshCourseSwitcher();
-    loadSession(state.sessionIdx, false);
+    if (selectedFile && $('courseSwitcher')) $('courseSwitcher').value = selectedFile;
+    loadSession(state.sessionIdx, false, restoredSceneIdx, restoredSegIdx);
     if (labelName) showToast('Loaded: ' + labelName);
   }
 
@@ -1936,12 +2030,15 @@ body {
     $('progFill').style.width = pct + '%';
   }
 
-  function loadSession(idx, autoPlay = false) {
+  function loadSession(idx, autoPlay = false, sceneIdx = 0, segIdx = 0) {
     if (!DATA.length) return;
     state.sessionIdx = Math.max(0, Math.min(DATA.length - 1, idx));
-    state.sceneIdx = 0;
-    state.segIdx = 0;
-    state.virtualTime = 0;
+    const s = currentSession();
+    state.sceneIdx = Math.max(0, Math.min(Math.max(0, s.scenes.length - 1), sceneIdx));
+    const segments = getSceneSegments(s.scenes[state.sceneIdx]);
+    state.segIdx = Math.max(0, Math.min(Math.max(0, segments.length - 1), segIdx));
+    state.virtualTime = state.sceneIdx * SCENE_VIRTUAL_SEC +
+      (state.segIdx / Math.max(1, segments.length)) * SCENE_VIRTUAL_SEC;
     state.playing = autoPlay;
     state.quizTriggered = {};
     stopSpeech();
@@ -1949,7 +2046,10 @@ body {
     dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
     saveProgress();
 
-    const s = currentSession();
+    const activeSeg = segments[state.segIdx];
+    activeBullet = activeSeg && Number.isInteger(activeSeg.bullet) ? activeSeg.bullet : -2;
+    activeStage = activeSeg && Number.isInteger(activeSeg.stage) ? activeSeg.stage : 0;
+    requestRedraw();
     $('crumb').textContent = `HOUR ${s.hour}  ·  ${(s.hourTitle || '').toUpperCase()}  ·  §${s.section}`;
     $('sessionTitle').textContent = `${s.id}: ${s.title}`;
     $('badgeSec').textContent = `§${s.section}`;
@@ -1970,6 +2070,7 @@ body {
       };
       strip.appendChild(chip);
     });
+    renderQuizPins(s);
 
     const myNote = state.notesText[s.id] || '';
     $('tabNotes').innerHTML = `
@@ -1997,6 +2098,26 @@ body {
     if (state.playing) speakCurrentScene();
   }
 
+  function renderQuizPins(s) {
+    const track = $('timelineTrack');
+    track.querySelectorAll('.quiz-pin').forEach(pin => pin.remove());
+    const scenes = s.scenes || [];
+    scenes.forEach((sc, sceneIdx) => {
+      if (sc.quizIdx === null || sc.quizIdx === undefined) return;
+      const pin = document.createElement('div');
+      pin.className = 'quiz-pin';
+      pin.style.left = ((sceneIdx + 0.96) / scenes.length) * 100 + '%';
+      pin.setAttribute('aria-label', `Open quiz for scene ${sceneIdx + 1}`);
+      pin.onclick = e => {
+        e.stopPropagation();
+        setPlaybackPosition(sceneIdx, 0);
+        updateCaptionAndChips();
+        openInVideoQuiz(sc.quizIdx);
+      };
+      track.appendChild(pin);
+    });
+  }
+
   function renderExercisesTab(s) {
     const wrap = $('tabQuiz');
     wrap.innerHTML = '';
@@ -2004,8 +2125,24 @@ body {
       const card = document.createElement('div');
       card.className = 'q-card';
       card.innerHTML = `<div class="q-num">EXERCISE ${qi + 1} · ${s.id}</div><div class="q-text">${qz.q}</div>`;
+      const retry = document.createElement('button');
+      retry.className = 'btn';
+      retry.textContent = '↻ Retry';
+      retry.style.cssText = 'padding:3px 7px;font-size:11px;margin-bottom:8px;';
       const fb = document.createElement('div');
       fb.className = 'quiz-feedback';
+      retry.onclick = () => {
+        card.querySelectorAll('.opt-btn').forEach(button => {
+          button.disabled = false;
+          button.classList.remove('correct', 'wrong');
+        });
+        fb.classList.remove('show');
+        fb.textContent = '';
+        delete state.scores[`${s.id}_${qi}`];
+        saveProgress();
+        requestRedraw();
+      };
+      card.appendChild(retry);
       qz.opts.forEach((opt, oi) => {
         const btn = document.createElement('button');
         btn.className = 'opt-btn';
@@ -2052,10 +2189,12 @@ body {
         });
         fb.innerHTML = (oi === qz.ans ? '<strong style="color:var(--emerald)">✓ Spot on!</strong> ' : '<strong style="color:var(--coral)">✗ Watch that trap!</strong> ') + qz.exp;
         fb.classList.add('show');
+        requestRedraw();
       };
       optsWrap.appendChild(b);
     });
     $('quizOverlay').classList.add('open');
+    requestRedraw();
   }
 
   function updateCaptionAndChips() {
@@ -2077,8 +2216,21 @@ body {
   function resizeDraw() {
     const r = drawCanvas.getBoundingClientRect();
     if (r.width && r.height && (drawCanvas.width !== Math.round(r.width) || drawCanvas.height !== Math.round(r.height))) {
+      const oldWidth = drawCanvas.width;
+      const oldHeight = drawCanvas.height;
+      const snapshot = document.createElement('canvas');
+      if (oldWidth && oldHeight) {
+        snapshot.width = oldWidth;
+        snapshot.height = oldHeight;
+        snapshot.getContext('2d').drawImage(drawCanvas, 0, 0);
+      }
       drawCanvas.width = Math.round(r.width);
       drawCanvas.height = Math.round(r.height);
+      dCtx.imageSmoothingEnabled = true;
+      if (oldWidth && oldHeight) {
+        dCtx.drawImage(snapshot, 0, 0, oldWidth, oldHeight, 0, 0, drawCanvas.width, drawCanvas.height);
+      }
+      requestRedraw();
     }
   }
   drawCanvas.addEventListener('pointerdown', e => {
@@ -2086,12 +2238,14 @@ body {
     resizeDraw(); drawingNow = true;
     const r = drawCanvas.getBoundingClientRect();
     dCtx.beginPath(); dCtx.moveTo(e.clientX - r.left, e.clientY - r.top);
+    requestRedraw();
   });
   drawCanvas.addEventListener('pointermove', e => {
     if (!drawingNow || !state.drawMode) return;
     const r = drawCanvas.getBoundingClientRect();
     dCtx.strokeStyle = state.drawColor; dCtx.lineWidth = 3; dCtx.lineCap = 'round';
     dCtx.lineTo(e.clientX - r.left, e.clientY - r.top); dCtx.stroke();
+    requestRedraw();
   });
   window.addEventListener('pointerup', () => { drawingNow = false; });
 
@@ -2118,10 +2272,35 @@ body {
     if (ready) showToast('🎙 ' + msg);
   };
   window.onCourseLoaded = (jsonStr, filename) => {
-    try { applyCoursePack(JSON.parse(jsonStr), filename); } catch (e) { showToast('Parse error: ' + e); }
+    try { applyCoursePack(JSON.parse(jsonStr), filename, filename); } catch (e) { showToast('Parse error: ' + e); }
+  };
+
+  window.handleAndroidBack = function() {
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      return true;
+    }
+    if ($('quizOverlay').classList.contains('open')) {
+      $('quizOverlay').classList.remove('open');
+      requestRedraw();
+      return true;
+    }
+    const layout = $('layout');
+    if (window.innerWidth <= 920 && !layout.classList.contains('sidebar-hidden')) {
+      layout.classList.add('sidebar-hidden');
+      requestRedraw();
+      return true;
+    }
+    return false;
   };
 
   function tick(now) {
+    frameHandle = null;
+    if (document.hidden) {
+      lastFrame = now;
+      return;
+    }
     const dt = Math.min(0.1, (now - lastFrame) / 1000);
     lastFrame = now;
     animTime += dt;
@@ -2129,21 +2308,43 @@ body {
       updateVirtualSegmentProgress(now);
       updateCaptionAndChips();
     }
-    if (DATA.length) {
+    if (DATA.length && (state.playing || needsRedraw || now - lastRenderMs >= 83)) {
       const si = currentSceneIdx();
       const prog = (state.virtualTime - si * SCENE_VIRTUAL_SEC) / SCENE_VIRTUAL_SEC;
       window.WhiteboardEngine.render(boardCanvas, currentSession(), si, prog, animTime, activeBullet, activeStage);
+      lastRenderMs = now;
+      needsRedraw = false;
     }
-    requestAnimationFrame(tick);
+    scheduleTick();
   }
 
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (frameHandle !== null) cancelAnimationFrame(frameHandle);
+      frameHandle = null;
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = null;
+    } else {
+      lastFrame = performance.now();
+      requestRedraw();
+    }
+  });
+  window.addEventListener('resize', () => {
+    resizeDraw();
+    requestRedraw();
+  });
+
   // Wire Controls
-  $('btnToggleSidebar').onclick = () => $('layout').classList.toggle('sidebar-hidden');
+  $('btnToggleSidebar').onclick = () => {
+    $('layout').classList.toggle('sidebar-hidden');
+    requestRedraw();
+  };
   $('searchBox').oninput = e => renderSidebar(e.target.value);
   $('btnPlay').onclick = () => {
     if (state.virtualTime >= 899) { setPlaybackPosition(0, 0); state.quizTriggered = {}; }
     state.playing = !state.playing;
     $('btnPlay').textContent = state.playing ? '⏸ Pause' : '▶ Play';
+    requestRedraw();
     if (state.playing) speakCurrentScene(); else stopSpeech();
   };
   $('btnPrevScene').onclick = () => {
@@ -2177,7 +2378,7 @@ body {
     if (state.voiceOn && state.playing) speakCurrentScene();
   };
   $('btnTestPiper').onclick = () => {
-    if (BRIDGE) BRIDGE.speak('TEST', 0, 'Hello! I am your offline Piper neural tutor voice. Let us study gravitation together.', state.speed);
+    if (BRIDGE) BRIDGE.speak('TEST', 'TEST', 0, 0, 'Hello! I am your offline Piper neural tutor voice. Let us study gravitation together.', state.speed);
   };
   $('btnImportVoice').onclick = () => { if (BRIDGE) BRIDGE.openPiperVoicePicker(); };
   $('btnCC').onclick = () => { state.captionsOn = !state.captionsOn; $('btnCC').classList.toggle('active', state.captionsOn); updateCaptionAndChips(); };
@@ -2196,7 +2397,10 @@ body {
     } else if (shell.requestFullscreen) shell.requestFullscreen();
     else if (shell.webkitRequestFullscreen) shell.webkitRequestFullscreen();
   };
-  $('btnClearDraw').onclick = () => dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+  $('btnClearDraw').onclick = () => {
+    dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+    requestRedraw();
+  };
   document.querySelectorAll('.swatch').forEach(sw => {
     sw.onclick = () => {
       document.querySelectorAll('.swatch').forEach(x => x.classList.remove('selected'));
@@ -2213,9 +2417,17 @@ body {
     setPlaybackPosition(sceneIdx, Math.min(segs.length - 1, Math.floor(sceneFraction * segs.length)));
     updateCaptionAndChips(); if (state.playing) speakCurrentScene();
   };
-  $('quizPin').onclick = e => { e.stopPropagation(); openInVideoQuiz(0); };
-  $('btnModalResume').onclick = () => { $('quizOverlay').classList.remove('open'); state.playing = true; $('btnPlay').textContent = '⏸ Pause'; speakCurrentScene(); };
-  $('btnModalClose').onclick = () => $('quizOverlay').classList.remove('open');
+  $('btnModalResume').onclick = () => {
+    $('quizOverlay').classList.remove('open');
+    state.playing = true;
+    $('btnPlay').textContent = '⏸ Pause';
+    requestRedraw();
+    speakCurrentScene();
+  };
+  $('btnModalClose').onclick = () => {
+    $('quizOverlay').classList.remove('open');
+    requestRedraw();
+  };
   $('btnMarkDone').onclick = () => {
     const id = currentSession().id;
     state.completed[id] = !state.completed[id];
@@ -2237,6 +2449,7 @@ body {
       document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('active'));
       document.querySelectorAll('.tab-panel').forEach(x => x.classList.remove('active'));
       tb.classList.add('active'); $(tb.dataset.tab).classList.add('active');
+      requestRedraw();
     };
   });
 
@@ -2247,13 +2460,17 @@ body {
     refreshPiperUi();
     const list = JSON.parse(BRIDGE.listCourses() || '[]');
     if (list.length) {
-      const selected = list.find(fn => fn.includes('gravitation')) || list[0];
+      let lastCourseFile = '';
+      try { lastCourseFile = localStorage.getItem('last_course_file') || ''; } catch (e) {}
+      const selected = list.includes(lastCourseFile)
+        ? lastCourseFile
+        : list.find(fn => fn.includes('gravitation')) || list[0];
       $('courseSwitcher').value = selected;
-      applyCoursePack(JSON.parse(BRIDGE.readCourse(selected)), '');
+      applyCoursePack(JSON.parse(BRIDGE.readCourse(selected)), '', selected);
       $('courseSwitcher').value = selected;
     }
   }
-  requestAnimationFrame(tick);
+  scheduleTick();
 })();
 </script>
 </body>
