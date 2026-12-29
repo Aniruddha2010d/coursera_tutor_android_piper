@@ -339,6 +339,12 @@ body {
 }
 .q-num { font-size: 11.5px; font-weight: 800; color: var(--amber); margin-bottom: 5px; }
 .q-text { font-size: 14.5px; font-weight: 600; margin-bottom: 10px; }
+.mistake-badge {
+  display: inline-block; margin: 4px 0 8px; padding: 4px 8px; border-radius: 999px;
+  color: #ffd0d0; background: rgba(255,107,107,0.14); border: 1px solid rgba(255,107,107,0.45);
+  font-size: 12px; font-weight: 700;
+}
+.mistake-explanation { color: var(--muted); font-size: 13px; line-height: 1.6; }
 
 @media (max-width: 920px) {
   .layout, .layout.sidebar-hidden { display: block; grid-template-columns: 1fr; }
@@ -501,6 +507,7 @@ body {
                 <option value="1.5">1.5x</option>
                 <option value="2">2.0x</option>
               </select>
+              <button id="btnCram" class="btn" aria-pressed="false">⚡ Cram: OFF</button>
               <button id="btnVoice" class="btn active">🔊 Piper: ON</button>
               <select id="voiceEngineSelect" class="btn voice-select">
                 <option value="piper" selected>🎙 Piper AI (Human)</option>
@@ -521,11 +528,13 @@ body {
       <div class="tabs">
         <button class="tab-btn active" data-tab="tabNotes">Notes &amp; Formula</button>
         <button class="tab-btn" data-tab="tabQuiz">Exercises (3 Qs)</button>
+        <button class="tab-btn" data-tab="tabMistakes">Mistakes</button>
         <button class="tab-btn" data-tab="tabAi">Piper AI Voice Engine</button>
       </div>
 
       <div id="tabNotes" class="tab-panel active"></div>
       <div id="tabQuiz" class="tab-panel"></div>
+      <div id="tabMistakes" class="tab-panel"></div>
       <div id="tabAi" class="tab-panel">
         <div class="card">
           <h3>Offline Piper Neural Voice (Built-In Human Voice)</h3>
@@ -534,6 +543,9 @@ body {
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
             <button id="btnTestPiper" class="btn primary">▶ Test Piper Voice</button>
             <button id="btnImportVoice" class="btn">🎙 Swap Piper Voice (.tar.bz2)</button>
+            <button id="btnExportProgress" class="btn">Export Progress</button>
+            <button id="btnImportProgress" class="btn">Import Progress</button>
+            <input id="progressImportInput" type="file" accept=".json,application/json" hidden />
           </div>
           <div style="display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap;">
             <label for="piperPauseSelect" style="font-size:12.5px;color:var(--muted);">Sentence pause</label>
@@ -647,10 +659,271 @@ body {
     ctx.restore();
   }
 
+  const DIAGRAM_MATH_FUNCTIONS = {
+    sin: Math.sin, cos: Math.cos, tan: Math.tan, sqrt: Math.sqrt, abs: Math.abs,
+    min: Math.min, max: Math.max, exp: Math.exp, log: Math.log
+  };
+
+  function tokenizeDiagramExpression(source) {
+    if (typeof source !== 'string' || source.length > 256) return null;
+    const tokens = [];
+    for (let i = 0; i < source.length;) {
+      if (/\s/.test(source[i])) { i++; continue; }
+      const rest = source.slice(i);
+      const number = rest.match(/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/);
+      if (number) {
+        tokens.push({ type: 'number', value: Number(number[0]) });
+        i += number[0].length;
+      } else {
+        const name = rest.match(/^[A-Za-z]+/);
+        if (name) {
+          tokens.push({ type: 'name', value: name[0] });
+          i += name[0].length;
+        } else if ('+-*/^(),'.includes(source[i])) {
+          tokens.push({ type: source[i], value: source[i] });
+          i++;
+        } else return null;
+      }
+      if (tokens.length > 256) return null;
+    }
+    return tokens;
+  }
+
+  function parseDiagramExpression(source) {
+    const tokens = tokenizeDiagramExpression(source);
+    if (!tokens || !tokens.length) return null;
+    let cursor = 0;
+    const peek = () => tokens[cursor];
+    const take = type => {
+      if (!peek() || peek().type !== type) return false;
+      cursor++;
+      return true;
+    };
+    const parsePrimary = depth => {
+      if (depth > 24) throw new Error('Expression nesting is too deep');
+      const token = peek();
+      if (!token) throw new Error('Unexpected end of expression');
+      if (token.type === 'number') {
+        cursor++;
+        return ['number', token.value];
+      }
+      if (take('(')) {
+        const node = parseSum(depth + 1);
+        if (!take(')')) throw new Error('Missing closing parenthesis');
+        return node;
+      }
+      if (token.type !== 'name') throw new Error('Expected a number or name');
+      cursor++;
+      if (take('(')) {
+        if (!Object.prototype.hasOwnProperty.call(DIAGRAM_MATH_FUNCTIONS, token.value)) {
+          throw new Error('Unsupported function');
+        }
+        const args = [];
+        if (!take(')')) {
+          do { args.push(parseSum(depth + 1)); } while (take(','));
+          if (!take(')')) throw new Error('Missing function parenthesis');
+        }
+        if ((token.value === 'min' || token.value === 'max') ? args.length < 1 : args.length !== 1) {
+          throw new Error('Wrong function argument count');
+        }
+        return ['call', token.value, args];
+      }
+      if (token.value === 'PI') return ['number', Math.PI];
+      if (token.value === 'r' || token.value === 'x' || token.value === 't') {
+        return ['variable', token.value];
+      }
+      throw new Error('Unsupported variable');
+    };
+    const parsePower = depth => {
+      let node = parsePrimary(depth);
+      if (take('^')) node = ['operator', '^', node, parseUnary(depth + 1)];
+      return node;
+    };
+    const parseUnary = depth => {
+      if (take('+')) return ['operator', '+u', parseUnary(depth + 1)];
+      if (take('-')) return ['operator', '-u', parseUnary(depth + 1)];
+      return parsePower(depth + 1);
+    };
+    const parseProduct = depth => {
+      let node = parseUnary(depth + 1);
+      while (peek() && (peek().type === '*' || peek().type === '/')) {
+        const op = tokens[cursor++].type;
+        node = ['operator', op, node, parseUnary(depth + 1)];
+      }
+      return node;
+    };
+    const parseSum = depth => {
+      let node = parseProduct(depth + 1);
+      while (peek() && (peek().type === '+' || peek().type === '-')) {
+        const op = tokens[cursor++].type;
+        node = ['operator', op, node, parseProduct(depth + 1)];
+      }
+      return node;
+    };
+    try {
+      const ast = parseSum(0);
+      return cursor === tokens.length ? ast : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function calculateDiagramExpression(node, vars, depth = 0) {
+    if (!node || depth > 32) return NaN;
+    if (node[0] === 'number') return node[1];
+    if (node[0] === 'variable') return vars[node[1]];
+    if (node[0] === 'call') {
+      const args = node[2].map(arg => calculateDiagramExpression(arg, vars, depth + 1));
+      return DIAGRAM_MATH_FUNCTIONS[node[1]](...args);
+    }
+    if (node[0] === 'operator') {
+      if (node[1] === '+u') return calculateDiagramExpression(node[2], vars, depth + 1);
+      if (node[1] === '-u') return -calculateDiagramExpression(node[2], vars, depth + 1);
+      const left = calculateDiagramExpression(node[2], vars, depth + 1);
+      const right = calculateDiagramExpression(node[3], vars, depth + 1);
+      if (node[1] === '+') return left + right;
+      if (node[1] === '-') return left - right;
+      if (node[1] === '*') return left * right;
+      if (node[1] === '/') return left / right;
+      if (node[1] === '^') return Math.pow(left, right);
+    }
+    return NaN;
+  }
+
+  function drawDiagramSpec(ctx, spec, t, activeStage, frame) {
+    const primitives = Array.isArray(spec) ? spec :
+      (spec && Array.isArray(spec.primitives) ? spec.primitives : null);
+    if (!primitives) return false;
+    const safePrimitives = primitives.slice(0, 100).filter(item => item && typeof item === 'object');
+    const axesSpec = safePrimitives.find(item => item.type === 'axes') || {};
+    const xMin = Number.isFinite(Number(axesSpec.xMin)) ? Number(axesSpec.xMin) : -1;
+    const xMax = Number.isFinite(Number(axesSpec.xMax)) ? Number(axesSpec.xMax) : 1;
+    const yMin = Number.isFinite(Number(axesSpec.yMin)) ? Number(axesSpec.yMin) : -1;
+    const yMax = Number.isFinite(Number(axesSpec.yMax)) ? Number(axesSpec.yMax) : 1;
+    if (xMax <= xMin || yMax <= yMin) return false;
+    const plot = { left: frame.rx + 34, right: frame.rx + frame.rw - 20, top: frame.ry + 57, bottom: frame.ry + frame.rh - 36 };
+    const plotW = plot.right - plot.left, plotH = plot.bottom - plot.top;
+    const mapX = x => plot.left + (x - xMin) / (xMax - xMin) * plotW;
+    const mapY = y => plot.bottom - (y - yMin) / (yMax - yMin) * plotH;
+    const coordinate = (value, axis) => {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return NaN;
+      const origin = axis === 'x' ? frame.rx : frame.ry;
+      const size = axis === 'x' ? frame.rw : frame.rh;
+      return n >= 0 && n <= 1 ? origin + n * size : n;
+    };
+    const radius = value => {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 0) return NaN;
+      return n <= 1 ? n * Math.min(frame.rw, frame.rh) : n;
+    };
+    const visible = primitive => activeStage <= 0 ||
+      !Number.isFinite(Number(primitive.stage)) || Number(primitive.stage) <= activeStage;
+    const colorOf = (primitive, fallback = C.cyan) =>
+      typeof primitive.color === 'string' && primitive.color.length <= 64 ? primitive.color : fallback;
+
+    safePrimitives.filter(item => item.type === 'axes').forEach(item => {
+      const zeroY = yMin <= 0 && yMax >= 0 ? mapY(0) : plot.bottom;
+      const zeroX = xMin <= 0 && xMax >= 0 ? mapX(0) : plot.left;
+      frame.axis(plot.left, zeroY, plot.right, zeroY);
+      frame.axis(zeroX, plot.top, zeroX, plot.bottom);
+      frame.label(item.xLabel || 'x', plot.right, zeroY - 5, colorOf(item, C.muted), 9, 'right');
+      frame.label(item.yLabel || 'y', zeroX + 6, plot.top + 10, colorOf(item, C.muted), 9);
+    });
+
+    safePrimitives.forEach(item => {
+      if (item.type === 'axes' || !visible(item)) return;
+      if (item.type === 'curve') {
+        const tree = parseDiagramExpression(String(item.expr || item.y || ''));
+        if (!tree) return;
+        const from = Number.isFinite(Number(item.xMin)) ? Number(item.xMin) : xMin;
+        const to = Number.isFinite(Number(item.xMax)) ? Number(item.xMax) : xMax;
+        if (to <= from) return;
+        const samples = Math.max(16, Math.min(400, Math.round(Number(item.samples) || 180)));
+        ctx.save();
+        ctx.beginPath(); ctx.rect(plot.left, plot.top, plotW, plotH); ctx.clip();
+        ctx.strokeStyle = colorOf(item); ctx.lineWidth = Math.max(1, Math.min(5, Number(item.width) || 2));
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i <= samples; i++) {
+          const x = from + (to - from) * i / samples;
+          const y = calculateDiagramExpression(tree, { x, r: x, t });
+          if (!Number.isFinite(y)) { started = false; continue; }
+          const px = mapX(x), py = mapY(y);
+          if (!started) { ctx.moveTo(px, py); started = true; }
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      } else if (item.type === 'circle' || item.type === 'ellipse') {
+        const x = coordinate(item.x !== undefined ? item.x : item.cx, 'x');
+        const y = coordinate(item.y !== undefined ? item.y : item.cy, 'y');
+        const rx = radius(item.rx !== undefined ? item.rx : item.radius !== undefined ? item.radius : item.r);
+        const ry = item.type === 'circle' ? rx : radius(item.ry !== undefined ? item.ry : item.radiusY);
+        if (![x, y, rx, ry].every(Number.isFinite)) return;
+        ctx.beginPath();
+        ctx.ellipse(x, y, Math.max(0.5, rx), Math.max(0.5, ry), Number(item.rotation) || 0, 0, Math.PI * 2);
+        ctx.lineWidth = Math.max(1, Math.min(5, Number(item.width) || 2));
+        ctx.strokeStyle = colorOf(item);
+        if (item.fill) { ctx.fillStyle = typeof item.fill === 'string' ? item.fill : colorOf(item); ctx.fill(); }
+        ctx.stroke();
+      } else if (item.type === 'bars') {
+        const entries = Array.isArray(item.items) ? item.items : Array.isArray(item.bars) ? item.bars : [];
+        const data = entries.slice(0, 20).map(entry => ({
+          label: String(entry.label || ''),
+          value: Number(entry.value),
+          color: typeof entry.color === 'string' ? entry.color : colorOf(item)
+        })).filter(entry => Number.isFinite(entry.value));
+        if (!data.length) return;
+        const horizontal = item.orientation === 'horizontal';
+        const maxValue = Math.max(1e-9, ...data.map(entry => Math.abs(entry.value)));
+        const gap = 5;
+        if (horizontal) {
+          const rowH = Math.min(24, (plotH - gap * (data.length - 1)) / data.length);
+          data.forEach((entry, i) => {
+            const y = plot.top + i * (rowH + gap);
+            const w = Math.max(1, Math.abs(entry.value) / maxValue * plotW * 0.68);
+            frame.label(entry.label, plot.left, y + rowH - 2, C.text, 8);
+            ctx.fillStyle = entry.color; ctx.fillRect(plot.left + 72, y, Math.max(1, w - 72), rowH - 3);
+            frame.label(String(entry.value), Math.min(plot.right, plot.left + 76 + w), y + rowH - 2, C.muted, 8);
+          });
+        } else {
+          const colW = Math.min(46, (plotW - gap * (data.length - 1)) / data.length);
+          const base = plot.bottom - 20;
+          data.forEach((entry, i) => {
+            const x = plot.left + i * (colW + gap);
+            const h = Math.abs(entry.value) / maxValue * (plotH - 42);
+            ctx.fillStyle = entry.color; ctx.fillRect(x, base - h, colW - 2, h);
+            frame.label(entry.label, x + colW / 2, plot.bottom - 5, C.text, 8, 'center');
+            frame.label(String(entry.value), x + colW / 2, base - h - 4, C.muted, 8, 'center');
+          });
+        }
+      } else if (item.type === 'label' || item.type === 'labels') {
+        const entries = item.type === 'labels' && Array.isArray(item.items) ? item.items : [item];
+        entries.slice(0, 50).forEach(entry => {
+          if (!entry || typeof entry !== 'object') return;
+          const x = coordinate(entry.x, 'x'), y = coordinate(entry.y, 'y');
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+          const size = Math.max(7, Math.min(24, Number(entry.size) || 10));
+          const family = typeof entry.font === 'string' && /^[a-zA-Z0-9 ,'-]{1,48}$/.test(entry.font) ? entry.font : 'sans-serif';
+          ctx.fillStyle = colorOf(entry, colorOf(item, C.text));
+          ctx.font = `${entry.bold ? 'bold ' : ''}${size}px ${family}`;
+          ctx.textAlign = ['left', 'center', 'right'].includes(entry.align) ? entry.align : 'left';
+          ctx.fillText(String(entry.text || '').slice(0, 180), x, y);
+        });
+      }
+    });
+    return true;
+  }
+
   // Dedicated Right-Panel Chemistry Visualizers (x: 560..940, y: 95..450 in 960x540 space)
-  function drawDiagram(ctx, type, t, sceneIdx, session) {
+  function drawDiagram(ctx, type, t, sceneIdx, session, activeStage = 0) {
     const rx = 565, ry = 95, rw = 368, rh = 345;
     const cx = rx + rw / 2, cy = ry + rh / 2;
+    const stageVisible = stage => activeStage <= 0 || activeStage >= stage;
+    const sceneData = (session.scenes || [])[sceneIdx] || {};
+    const spec = sceneData.diagramSpec || session.diagramSpec;
+    const visualType = typeof type === 'string' ? type : '';
 
     // Frame box
     ctx.save();
@@ -664,7 +937,10 @@ body {
     // Small diagram title
     ctx.fillStyle = C.amber;
     ctx.font = 'bold 12px monospace';
-    ctx.fillText('WHITEBOARD VISUAL · ' + type.toUpperCase().replace(/_/g, ' '), rx + 14, ry + 22);
+    const title = visualType
+      ? visualType.toUpperCase().replace(/_/g, ' ')
+      : (spec && typeof spec.title === 'string' ? spec.title.toUpperCase() : 'CUSTOM DIAGRAM');
+    ctx.fillText('WHITEBOARD VISUAL · ' + title, rx + 14, ry + 22);
 
     ctx.beginPath();
     ctx.rect(rx + 4, ry + 28, rw - 8, rh - 34);
@@ -744,9 +1020,11 @@ body {
         ctx.quadraticCurveTo(mid + 9, base - 82, mid + 17, base - 77);
         ctx.lineTo(gx + 133, base - 16); ctx.stroke();
         if (!solid) { ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(mid, base); ctx.lineTo(mid, base - 81); ctx.stroke(); ctx.setLineDash([]); }
-        drawGlowCircle(ctx, gx + 18 + ((t * 23) % 105), base - (solid ? 30 : 3), 4, C.amber);
-        label(solid ? 'inside: E ∝ r' : 'inside: E = 0', mid, ry + 328, C.text, 8, 'center');
-        label('outside: 1/r²', mid, ry + 341, C.muted, 8, 'center');
+        if (stageVisible(1)) {
+          drawGlowCircle(ctx, gx + 18 + ((t * 23) % 105), base - (solid ? 30 : 3), 4, C.amber);
+          label(solid ? 'inside: E ∝ r' : 'inside: E = 0', mid, ry + 328, C.text, 8, 'center');
+          label('outside: 1/r²', mid, ry + 341, C.muted, 8, 'center');
+        }
       };
       graph(rx + 13, 'Hollow Shell', false); graph(rx + 198, 'Solid Sphere', true);
       label('r = R', cx, ry + 344, C.muted, 9, 'center');
@@ -759,20 +1037,24 @@ body {
       ctx.strokeStyle = C.coral; ctx.stroke();
       drawGlowCircle(ctx, cx - 16, ry + 196, 5, C.amber); drawGlowCircle(ctx, cavX, cavY, 5, C.coral);
       label('O, +ρ', cx - 28, ry + 183, C.text, 9, 'right'); label('C, –ρ', cavX + 10, cavY - 47, C.coral);
-      for (let i = 0; i < 5; i++) drawArrow(ctx, cavX - 29, cavY - 30 + i * 15, cavX + 28, cavY - 30 + i * 15, C.emerald, 1.4);
-      label('E⃗ = –(4/3)πGρ c⃗', cx, ry + 330, C.text, 11, 'center');
+      if (stageVisible(1)) {
+        for (let i = 0; i < 5; i++) drawArrow(ctx, cavX - 29, cavY - 30 + i * 15, cavX + 28, cavY - 30 + i * 15, C.emerald, 1.4);
+        label('E⃗ = –(4/3)πGρ c⃗', cx, ry + 330, C.text, 11, 'center');
+      }
     }
     else if (type === 'grav_g_graph') {
       const gx = rx + 42, gy = ry + 280;
       axis(gx, gy, rx + 338, gy); axis(gx, gy, gx, ry + 79);
       ctx.strokeStyle = C.cyan; ctx.lineWidth = 2.8; ctx.beginPath(); ctx.moveTo(gx + 2, gy); ctx.lineTo(gx + 126, gy - 102);
       for (let i = 1; i <= 26; i++) { const x = i / 26, px = gx + 126 + x * 160, py = gy - 102 + 102 * (1 - 1 / ((1 + x * 2) * (1 + x * 2))); ctx.lineTo(px, py); } ctx.stroke();
-      const phase = (t * 0.45) % 1, xd = gx + 126 * (0.34 + 0.12 * Math.sin(t)), xh = gx + 151;
-      const yTie = gy - 43 - 15 * Math.sin(t * 1.2);
-      ctx.setLineDash([5, 4]); ctx.strokeStyle = C.amber; ctx.beginPath(); ctx.moveTo(xd, yTie); ctx.lineTo(xh, yTie); ctx.stroke(); ctx.setLineDash([]);
-      drawGlowCircle(ctx, xd, yTie, 5, C.amber); drawGlowCircle(ctx, xh, yTie, 5, C.coral);
-      label('d', xd, gy + 17, C.text, 9, 'center'); label('h', xh, gy + 17, C.text, 9, 'center');
-      label('d = 2h for small h', cx, ry + 327, C.emerald, 11, 'center');
+      if (stageVisible(1)) {
+        const xd = gx + 126 * (0.34 + 0.12 * Math.sin(t)), xh = gx + 151;
+        const yTie = gy - 43 - 15 * Math.sin(t * 1.2);
+        ctx.setLineDash([5, 4]); ctx.strokeStyle = C.amber; ctx.beginPath(); ctx.moveTo(xd, yTie); ctx.lineTo(xh, yTie); ctx.stroke(); ctx.setLineDash([]);
+        drawGlowCircle(ctx, xd, yTie, 5, C.amber); drawGlowCircle(ctx, xh, yTie, 5, C.coral);
+        label('d', xd, gy + 17, C.text, 9, 'center'); label('h', xh, gy + 17, C.text, 9, 'center');
+        label('d = 2h for small h', cx, ry + 327, C.emerald, 11, 'center');
+      }
     }
     else if (type === 'grav_rotation') {
       ctx.fillStyle = 'rgba(88,196,221,0.22)'; ctx.strokeStyle = C.cyan; ctx.lineWidth = 2;
@@ -844,11 +1126,13 @@ body {
       drawGlowCircle(ctx, sx, sy, 8, C.text); drawArrow(ctx, sx, sy, sx - 4 * Math.sin(sa), sy + 43 * Math.cos(sa), C.emerald);
       label('v_o = √(GM/r)', px, ry + 290, C.text, 9, 'center');
       const axisY = ry + 222; axis(rx + 207, axisY, rx + 350, axisY);
-      [['K (+1)', 1, C.emerald], ['U (–2)', -2, C.cyan], ['E (–1)', -1, C.coral]].forEach(([txt, val, col], i) => {
-        const x = rx + 220 + i * 42, h = Math.abs(val) * 28;
-        ctx.fillStyle = col; ctx.fillRect(x, val > 0 ? axisY - h : axisY, 25, h);
-        label(txt, x + 12, ry + 300, col, 7.5, 'center');
-      });
+      if (stageVisible(1)) {
+        [['K (+1)', 1, C.emerald], ['U (–2)', -2, C.cyan], ['E (–1)', -1, C.coral]].forEach(([txt, val, col], i) => {
+          const x = rx + 220 + i * 42, h = Math.abs(val) * 28;
+          ctx.fillStyle = col; ctx.fillRect(x, val > 0 ? axisY - h : axisY, 25, h);
+          label(txt, x + 12, ry + 300, col, 7.5, 'center');
+        });
+      }
       label('Virial: 2K + U = 0', rx + 284, ry + 111, C.amber, 9, 'center');
       label('+41.4% v_o to escape', rx + 284, ry + 337, C.text, 8.5, 'center');
     }
@@ -905,12 +1189,14 @@ body {
       const mean = t * 0.48, ecc = 0.65, E = mean + ecc * Math.sin(mean);
       const px = ox + a * Math.cos(E), py = oy + b * Math.sin(E); drawGlowCircle(ctx, px, py, 8, C.text);
       drawArrow(ctx, px, py, px - 14 * Math.sin(E), py + 12 * Math.cos(E), C.emerald, 1.5);
-      ctx.fillStyle = 'rgba(244,185,66,0.18)'; ctx.beginPath(); ctx.moveTo(focus, oy); ctx.lineTo(ox - a, oy); ctx.arc(ox, oy, a, Math.PI, Math.PI * 1.45); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(88,196,221,0.14)'; ctx.beginPath(); ctx.moveTo(focus, oy); ctx.lineTo(ox + a, oy); ctx.arc(ox, oy, a, 0, Math.PI * 0.45); ctx.closePath(); ctx.fill();
+      if (stageVisible(1)) {
+        ctx.fillStyle = 'rgba(244,185,66,0.18)'; ctx.beginPath(); ctx.moveTo(focus, oy); ctx.lineTo(ox - a, oy); ctx.arc(ox, oy, a, Math.PI, Math.PI * 1.45); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = 'rgba(88,196,221,0.14)'; ctx.beginPath(); ctx.moveTo(focus, oy); ctx.lineTo(ox + a, oy); ctx.arc(ox, oy, a, 0, Math.PI * 0.45); ctx.closePath(); ctx.fill();
+      }
       label('Sun · perihelion', focus - 4, oy + 27, C.amber, 8, 'center'); label('aphelion', ox + a, oy + 27, C.cyan, 8, 'center');
       label('Faster at perihelion · E = M + 0.65 sin M', cx, ry + 294, C.text, 8.5, 'center');
-      label('dA/dt = L/(2m)', cx, ry + 309, C.text, 8.5, 'center');
-      label('T² ∝ a³ · v² = GM(2/r – 1/a)', cx, ry + 328, C.emerald, 9, 'center');
+      if (stageVisible(2)) label('dA/dt = L/(2m)', cx, ry + 309, C.text, 8.5, 'center');
+      if (stageVisible(3)) label('T² ∝ a³ · v² = GM(2/r – 1/a)', cx, ry + 328, C.emerald, 9, 'center');
     }
     else if (type === 'grav_binary_stars') {
       const mx = cx, my = ry + 182, sep = 85, r1 = 58, r2 = 29, a = t * 0.65;
@@ -1505,18 +1791,20 @@ body {
       ctx.fillText('WBCHSE · WBJEE · JEE MAIN/ADV', cx, ry + 305);
     }
     else {
-      // Neutral course radar
-      const ang = t * 0.9;
-      for (let k = 0; k < 6; k++) {
-        const a = ang + k * Math.PI / 3;
-        drawGlowCircle(ctx, cx + 82 * Math.cos(a), cy - 10 + 82 * Math.sin(a), 7, [C.cyan, C.emerald, C.amber, C.coral, C.violet, C.cyan][k]);
+      if (!spec || !drawDiagramSpec(ctx, spec, t, activeStage, { rx, ry, rw, rh, cx, cy, label, axis })) {
+        // Neutral course radar
+        const ang = t * 0.9;
+        for (let k = 0; k < 6; k++) {
+          const a = ang + k * Math.PI / 3;
+          drawGlowCircle(ctx, cx + 82 * Math.cos(a), cy - 10 + 82 * Math.sin(a), 7, [C.cyan, C.emerald, C.amber, C.coral, C.violet, C.cyan][k]);
+        }
+        drawGlowCircle(ctx, cx, cy - 10, 46, 'rgba(88,196,221,0.18)');
+        ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(cx, cy - 10, 48, 0, Math.PI * 2); ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = C.amber; ctx.font = 'bold 20px monospace'; ctx.fillText(session.id || 'COURSE', cx, cy - 14);
+        ctx.fillStyle = C.emerald; ctx.font = 'bold 13px sans-serif'; ctx.fillText('HOUR ' + (session.hour || 1), cx, cy + 10);
       }
-      drawGlowCircle(ctx, cx, cy - 10, 46, 'rgba(88,196,221,0.18)');
-      ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.arc(cx, cy - 10, 48, 0, Math.PI * 2); ctx.stroke();
-      ctx.textAlign = 'center';
-      ctx.fillStyle = C.amber; ctx.font = 'bold 20px monospace'; ctx.fillText(session.id || 'COURSE', cx, cy - 14);
-      ctx.fillStyle = C.emerald; ctx.font = 'bold 13px sans-serif'; ctx.fillText('HOUR ' + (session.hour || 1), cx, cy + 10);
     }
 
     ctx.restore();
@@ -1659,7 +1947,8 @@ body {
       wrapText(ctx, trapText, 36, trapTopY + 18, 496, 16);
 
       // Right Panel Animated Visual
-      drawDiagram(ctx, session.visual, animTime, sceneIdx, session);
+      const diagramStage = sceneProgress <= 0 ? 0 : activeStage;
+      drawDiagram(ctx, session.visual, animTime, sceneIdx, session, diagramStage);
 
       // Bottom Progress Micro-bar inside stage
       ctx.fillStyle = 'rgba(255,255,255,0.08)';
@@ -1694,7 +1983,9 @@ body {
     drawColor: '#f4b942',
     completed: {},
     scores: {},
+    quizAttempts: {},
     notesText: {},
+    cramMode: false,
     quizTriggered: {}
   };
 
@@ -1726,7 +2017,9 @@ body {
       const s = JSON.parse(localStorage.getItem(storageKey(cid)) || '{}');
       state.completed = s.completed || {};
       state.scores = s.scores || {};
+      state.quizAttempts = s.quizAttempts || {};
       state.notesText = s.notesText || {};
+      state.cramMode = !!s.cramMode;
       state.sessionIdx = typeof s.sessionIdx === 'number' ? s.sessionIdx : 0;
       state.sceneIdx = typeof s.sceneIdx === 'number' ? s.sceneIdx : 0;
       state.segIdx = typeof s.segIdx === 'number' ? s.segIdx : 0;
@@ -1737,12 +2030,75 @@ body {
       localStorage.setItem(storageKey(state.courseId), JSON.stringify({
         completed: state.completed,
         scores: state.scores,
+        quizAttempts: state.quizAttempts,
         notesText: state.notesText,
+        cramMode: state.cramMode,
         sessionIdx: state.sessionIdx,
         sceneIdx: state.sceneIdx,
         segIdx: state.segIdx
       }));
     } catch (e) {}
+  }
+
+  function downloadProgressBackup() {
+    const backup = {
+      schema_version: 1,
+      courseId: state.courseId,
+      completed: state.completed,
+      scores: state.scores,
+      quizAttempts: state.quizAttempts,
+      notesText: state.notesText,
+      sessionIdx: state.sessionIdx,
+      sceneIdx: state.sceneIdx,
+      segIdx: state.segIdx
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeId = String(state.courseId || 'course').replace(/[^a-zA-Z0-9_-]/g, '_');
+    link.href = url;
+    link.download = `coursera_tutor_progress_${safeId}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Progress backup exported.');
+  }
+
+  function mergeBackupMap(target, source, validValue) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return;
+    Object.keys(source).forEach(key => {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
+      if (validValue(source[key])) target[key] = source[key];
+    });
+  }
+
+  function restoreProgressBackup(backup) {
+    if (!backup || backup.schema_version !== 1) throw new Error('Unsupported progress backup format');
+    if (backup.courseId && backup.courseId !== state.courseId) {
+      throw new Error(`This backup belongs to ${backup.courseId}, not ${state.courseId}`);
+    }
+    mergeBackupMap(state.completed, backup.completed, value => typeof value === 'boolean');
+    mergeBackupMap(state.scores, backup.scores, value => typeof value === 'boolean');
+    mergeBackupMap(state.quizAttempts, backup.quizAttempts, value => Number.isInteger(value) && value >= 0);
+    mergeBackupMap(state.notesText, backup.notesText, value => typeof value === 'string');
+
+    const sessionIdx = Number.isInteger(backup.sessionIdx)
+      ? Math.max(0, Math.min(DATA.length - 1, backup.sessionIdx))
+      : state.sessionIdx;
+    const targetSession = DATA[sessionIdx] || DATA[0];
+    const sceneCount = targetSession && Array.isArray(targetSession.scenes) ? targetSession.scenes.length : 0;
+    const sceneIdx = Number.isInteger(backup.sceneIdx)
+      ? Math.max(0, Math.min(Math.max(0, sceneCount - 1), backup.sceneIdx))
+      : state.sceneIdx;
+    const targetScene = targetSession && targetSession.scenes[sceneIdx];
+    const segmentCount = targetScene ? getSceneSegments(targetScene).length : 0;
+    const segIdx = Number.isInteger(backup.segIdx)
+      ? Math.max(0, Math.min(Math.max(0, segmentCount - 1), backup.segIdx))
+      : state.segIdx;
+    loadSession(sessionIdx, false, sceneIdx, segIdx);
+    renderMistakesTab();
+    showToast('Progress backup restored and merged.');
   }
 
   function scheduleTick() {
@@ -1774,6 +2130,67 @@ body {
     el.style.display = 'block';
     clearTimeout(window._toastT);
     window._toastT = setTimeout(() => { el.style.display = 'none'; }, 4200);
+  }
+
+  function syncCramButton() {
+    const button = $('btnCram');
+    if (!button) return;
+    button.classList.toggle('active', state.cramMode);
+    button.setAttribute('aria-pressed', String(state.cramMode));
+    button.textContent = state.cramMode ? '⚡ Cram: ON' : '⚡ Cram: OFF';
+  }
+
+  function formatChemPhysHtml(value) {
+    const template = document.createElement('template');
+    template.innerHTML = String(value == null ? '' : value);
+    const safeTags = new Set([
+      'A', 'B', 'BR', 'CODE', 'DIV', 'EM', 'I', 'LI', 'MARK', 'OL', 'P',
+      'SMALL', 'SPAN', 'STRONG', 'SUB', 'SUP', 'TABLE', 'TBODY', 'TD',
+      'TH', 'THEAD', 'TR', 'U', 'UL'
+    ]);
+    const formula = /(\^\([^()]{1,48}\)|\^[+-]?[A-Za-z0-9]+|_\([^()]{1,48}\))/g;
+    const formatText = node => {
+      const source = node.nodeValue || '';
+      if (!/[\^_]/.test(source)) return;
+      const fragment = document.createDocumentFragment();
+      let cursor = 0, match;
+      while ((match = formula.exec(source))) {
+        fragment.appendChild(document.createTextNode(source.slice(cursor, match.index)));
+        const token = match[0];
+        const element = document.createElement(token[0] === '^' ? 'sup' : 'sub');
+        element.textContent = token[0] === '^'
+          ? token.slice(1).replace(/^\(|\)$/g, '')
+          : token.slice(2, -1);
+        fragment.appendChild(element);
+        cursor = match.index + token.length;
+      }
+      formula.lastIndex = 0;
+      if (cursor === 0) return;
+      fragment.appendChild(document.createTextNode(source.slice(cursor)));
+      node.parentNode.replaceChild(fragment, node);
+    };
+    const clean = node => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        formatText(node);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) {
+        node.remove();
+        return;
+      }
+      if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'SVG', 'MATH'].includes(node.tagName)) {
+        node.remove();
+        return;
+      }
+      Array.from(node.childNodes).forEach(clean);
+      if (!safeTags.has(node.tagName)) {
+        node.replaceWith(...Array.from(node.childNodes));
+        return;
+      }
+      Array.from(node.attributes).forEach(attribute => node.removeAttribute(attribute.name));
+    };
+    Array.from(template.content.childNodes).forEach(clean);
+    return template.innerHTML;
   }
 
   function fmtTime(sec) {
@@ -1846,14 +2263,29 @@ body {
     state.virtualTime = state.sceneIdx * SCENE_VIRTUAL_SEC + (state.segIdx + fraction) * slice;
   }
 
+  function findCramSegment(session, sceneStart, segmentStart = 0) {
+    for (let sceneIdx = sceneStart; sceneIdx < (session.scenes || []).length; sceneIdx++) {
+      const segments = getSceneSegments(session.scenes[sceneIdx]);
+      const from = sceneIdx === sceneStart ? segmentStart : 0;
+      const segIdx = segments.findIndex((segment, i) =>
+        i >= from && segment && (segment.bullet === -1 || segment.bullet === 99));
+      if (segIdx >= 0) return { sceneIdx, segIdx };
+    }
+    return null;
+  }
+
   function advanceSegment(gen) {
     if (gen !== speakGen || !state.playing) return;
     const s = currentSession();
     const sc = s && s.scenes[state.sceneIdx];
     if (!sc) return;
     const segs = getSceneSegments(sc);
-    if (state.segIdx + 1 < segs.length) {
-      state.segIdx++;
+    const nextSegmentIdx = state.cramMode
+      ? segs.findIndex((segment, i) => i > state.segIdx && segment && (segment.bullet === -1 || segment.bullet === 99))
+      : (state.segIdx + 1 < segs.length ? state.segIdx + 1 : -1);
+    if (nextSegmentIdx >= 0) {
+      if (state.cramMode) setPlaybackPosition(state.sceneIdx, nextSegmentIdx);
+      else state.segIdx = nextSegmentIdx;
       saveProgress();
       requestRedraw();
       playCurrentSegment();
@@ -1870,16 +2302,43 @@ body {
       return;
     }
     if (finishedScene + 1 < s.scenes.length) {
-      setPlaybackPosition(finishedScene + 1, 0);
+      const next = state.cramMode
+        ? findCramSegment(s, finishedScene + 1)
+        : { sceneIdx: finishedScene + 1, segIdx: 0 };
+      if (!next) {
+        const nextQuizScene = s.scenes.findIndex((candidate, i) =>
+          i > finishedScene && candidate.quizIdx !== null && candidate.quizIdx !== undefined);
+        if (nextQuizScene >= 0) {
+          setPlaybackPosition(Math.min(s.scenes.length - 1, nextQuizScene + 1), 0);
+          state.playing = false;
+          $('btnPlay').textContent = '▶ Play';
+          openInVideoQuiz(s.scenes[nextQuizScene].quizIdx);
+          return;
+        }
+      }
+      if (next) setPlaybackPosition(next.sceneIdx, next.segIdx);
+      else {
+        state.virtualTime = Math.min(900, (state.sessionIdx + 1) * 900);
+        state.playing = false;
+        $('btnPlay').textContent = '↻ Replay';
+        state.completed[s.id] = true;
+        saveProgress();
+        renderSidebar($('searchBox').value);
+        return;
+      }
       playCurrentSegment();
+      return;
+    }
+    state.completed[s.id] = true;
+    saveProgress();
+    renderSidebar($('searchBox').value);
+    if (state.cramMode && state.sessionIdx + 1 < DATA.length) {
+      loadSession(state.sessionIdx + 1, true, 0, 0);
       return;
     }
     state.virtualTime = Math.min(900, (state.sessionIdx + 1) * 900);
     state.playing = false;
     $('btnPlay').textContent = '↻ Replay';
-    state.completed[s.id] = true;
-    saveProgress();
-    renderSidebar($('searchBox').value);
   }
 
   function scheduleSegmentAdvance(gen, delay = 280) {
@@ -1984,6 +2443,7 @@ body {
     DATA = pack.sessions || [];
     state.courseId = pack.course_id || 'course';
     loadProgress(state.courseId);
+    syncCramButton();
     state.sessionIdx = Math.max(0, Math.min(Math.max(0, DATA.length - 1), state.sessionIdx));
     const restoredSession = DATA[state.sessionIdx];
     const restoredSceneIdx = restoredSession
@@ -2054,7 +2514,13 @@ body {
     const q = filterText.trim().toLowerCase();
     const hours = {};
     DATA.forEach((s, idx) => {
-      if (q && !(s.title.toLowerCase().includes(q) || s.section.toLowerCase().includes(q) || s.id.toLowerCase().includes(q))) return;
+      const noteTerms = Array.isArray(s.notes) ? s.notes : [s.notes];
+      const searchable = [
+        s.title, s.section, s.id, s.formula, s.trap,
+        ...noteTerms,
+        ...(Array.isArray(s.quizzes) ? s.quizzes.map(quiz => quiz && quiz.q) : [])
+      ].filter(value => value != null).join(' ').toLowerCase();
+      if (q && !searchable.includes(q)) return;
       if (!hours[s.hour]) hours[s.hour] = { title: s.hourTitle || ('Module ' + s.hour), items: [] };
       hours[s.hour].items.push({ s, idx });
     });
@@ -2130,27 +2596,29 @@ body {
     });
     renderQuizPins(s);
 
-    const myNote = state.notesText[s.id] || '';
     $('tabNotes').innerHTML = `
       <div class="card">
         <h3>Key Formula & Trap</h3>
-        <div class="formula-box">${s.formula}</div>
-        <div class="trap-box"><strong>⚡ Trap:</strong> ${s.trap}</div>
+        <div class="formula-box">${formatChemPhysHtml(s.formula)}</div>
+        <div class="trap-box"><strong>⚡ Trap:</strong> ${formatChemPhysHtml(s.trap)}</div>
       </div>
       <div class="card">
         <h3>Whiteboard Summary Notes</h3>
-        <ul class="notes-list">${(s.notes || []).map(n => `<li>${n}</li>`).join('')}</ul>
+        <ul class="notes-list">${(s.notes || []).map(n => `<li>${formatChemPhysHtml(n)}</li>`).join('')}</ul>
       </div>
       <div class="card">
         <h3>My Personal Notes</h3>
-        <textarea id="myNoteBox" style="width:100%;min-height:80px;background:#080c17;color:#e8eefc;border:1px solid #233052;border-radius:8px;padding:8px;font-size:13px;" placeholder="Write your revision points for ${s.id}...">${myNote}</textarea>
+        <textarea id="myNoteBox" style="width:100%;min-height:80px;background:#080c17;color:#e8eefc;border:1px solid #233052;border-radius:8px;padding:8px;font-size:13px;"></textarea>
       </div>`;
+    $('myNoteBox').value = state.notesText[s.id] || '';
+    $('myNoteBox').placeholder = `Write your revision points for ${s.id}...`;
     $('myNoteBox').oninput = e => {
       state.notesText[s.id] = e.target.value;
       saveProgress();
     };
 
     renderExercisesTab(s);
+    renderMistakesTab();
     renderSidebar($('searchBox').value);
     updateCaptionAndChips();
     if (state.playing) speakCurrentScene();
@@ -2182,7 +2650,10 @@ body {
     (s.quizzes || []).forEach((qz, qi) => {
       const card = document.createElement('div');
       card.className = 'q-card';
-      card.innerHTML = `<div class="q-num">EXERCISE ${qi + 1} · ${s.id}</div><div class="q-text">${qz.q}</div>`;
+      const scoreKey = `${s.id}_${qi}`;
+      card.innerHTML = '<div class="q-num"></div><div class="q-text"></div>';
+      card.querySelector('.q-num').textContent = `EXERCISE ${qi + 1} · ${s.id}`;
+      card.querySelector('.q-text').innerHTML = formatChemPhysHtml(qz.q);
       const retry = document.createElement('button');
       retry.className = 'btn';
       retry.textContent = '↻ Retry';
@@ -2196,31 +2667,113 @@ body {
         });
         fb.classList.remove('show');
         fb.textContent = '';
-        delete state.scores[`${s.id}_${qi}`];
+        delete state.scores[scoreKey];
+        delete state.quizAttempts[scoreKey];
         saveProgress();
+        renderMistakesTab();
         requestRedraw();
       };
       card.appendChild(retry);
       qz.opts.forEach((opt, oi) => {
         const btn = document.createElement('button');
         btn.className = 'opt-btn';
-        btn.textContent = String.fromCharCode(65 + oi) + '.  ' + opt;
+        btn.innerHTML = `${String.fromCharCode(65 + oi)}.  ${formatChemPhysHtml(opt)}`;
+        if (typeof state.scores[scoreKey] === 'boolean') {
+          btn.disabled = true;
+          if (oi === qz.ans) btn.classList.add('correct');
+          else if (state.scores[scoreKey] === false && oi === state.quizAttempts[scoreKey]) btn.classList.add('wrong');
+        }
         btn.onclick = () => {
           card.querySelectorAll('.opt-btn').forEach((b, k) => {
             b.disabled = true;
             if (k === qz.ans) b.classList.add('correct');
             else if (k === oi) b.classList.add('wrong');
           });
-          fb.innerHTML = (oi === qz.ans ? '<strong style="color:var(--emerald)">✓ Correct!</strong> ' : '<strong style="color:var(--coral)">✗ Trap!</strong> ') + qz.exp;
+          fb.innerHTML = (oi === qz.ans ? '<strong style="color:var(--emerald)">✓ Correct!</strong> ' : '<strong style="color:var(--coral)">✗ Trap!</strong> ') + formatChemPhysHtml(qz.exp);
           fb.classList.add('show');
-          state.scores[`${s.id}_${qi}`] = (oi === qz.ans);
+          state.scores[scoreKey] = (oi === qz.ans);
+          state.quizAttempts[scoreKey] = oi;
           saveProgress();
+          renderMistakesTab();
         };
         card.appendChild(btn);
       });
+      if (typeof state.scores[scoreKey] === 'boolean') {
+        fb.innerHTML = (state.scores[scoreKey]
+          ? '<strong style="color:var(--emerald)">✓ Correct!</strong> '
+          : '<strong style="color:var(--coral)">✗ Trap!</strong> ') + formatChemPhysHtml(qz.exp);
+        fb.classList.add('show');
+      }
       card.appendChild(fb);
       wrap.appendChild(card);
     });
+  }
+
+  function renderMistakesTab() {
+    const panel = $('tabMistakes');
+    if (!panel) return;
+    panel.replaceChildren();
+    const card = document.createElement('div');
+    card.className = 'card';
+    const heading = document.createElement('h3');
+    heading.textContent = 'Mistake Deck';
+    card.appendChild(heading);
+    const clearButton = document.createElement('button');
+    clearButton.className = 'btn';
+    clearButton.textContent = 'Clear Mistakes';
+    clearButton.onclick = () => {
+      DATA.forEach(session => (session.quizzes || []).forEach((_, qi) => {
+        const key = `${session.id}_${qi}`;
+        if (state.scores[key] === false) {
+          delete state.scores[key];
+          delete state.quizAttempts[key];
+        }
+      }));
+      saveProgress();
+      renderMistakesTab();
+      renderExercisesTab(currentSession());
+      showToast('Mistake Deck cleared.');
+    };
+    card.appendChild(clearButton);
+    const misses = [];
+    DATA.forEach(session => (session.quizzes || []).forEach((quiz, qi) => {
+      const key = `${session.id}_${qi}`;
+      if (state.scores[key] === false) misses.push({ session, quiz, qi, key });
+    }));
+    if (!misses.length) {
+      const empty = document.createElement('p');
+      empty.className = 'mistake-explanation';
+      empty.textContent = 'No missed questions yet. Incorrect answers from exercises and checkpoint quizzes will appear here.';
+      card.appendChild(empty);
+    } else {
+      const count = document.createElement('p');
+      count.className = 'mistake-explanation';
+      count.textContent = `${misses.length} missed question${misses.length === 1 ? '' : 's'} across this course.`;
+      card.appendChild(count);
+      misses.forEach(({ session, quiz, qi, key }) => {
+        const item = document.createElement('article');
+        item.className = 'q-card';
+        const title = document.createElement('div');
+        title.className = 'q-num';
+        title.textContent = `${session.id} · Question ${qi + 1}`;
+        const question = document.createElement('div');
+        question.className = 'q-text';
+        question.innerHTML = formatChemPhysHtml(quiz.q);
+        const badge = document.createElement('div');
+        badge.className = 'mistake-badge';
+        const choice = state.quizAttempts[key];
+        const option = Number.isInteger(choice) && quiz.opts && quiz.opts[choice];
+        badge.textContent = option
+          ? `Your answer: ${String.fromCharCode(65 + choice)}. ${option}`
+          : 'Incorrect · previous answer not recorded';
+        const explanation = document.createElement('div');
+        explanation.className = 'mistake-explanation';
+        explanation.innerHTML = formatChemPhysHtml(quiz.exp || 'Review the lesson notes and try this question again.');
+        item.append(title, question, badge, explanation);
+        card.appendChild(item);
+      });
+    }
+    panel.appendChild(card);
   }
 
   function openInVideoQuiz(idx) {
@@ -2230,7 +2783,7 @@ body {
     state.playing = false;
     $('btnPlay').textContent = '▶ Play';
     stopSpeech();
-    $('modalQText').textContent = qz.q;
+    $('modalQText').innerHTML = formatChemPhysHtml(qz.q);
     const optsWrap = $('modalOpts');
     const fb = $('modalFeedback');
     optsWrap.innerHTML = '';
@@ -2238,15 +2791,21 @@ body {
     qz.opts.forEach((opt, oi) => {
       const b = document.createElement('button');
       b.className = 'opt-btn';
-      b.textContent = String.fromCharCode(65 + oi) + '.  ' + opt;
+      b.innerHTML = `${String.fromCharCode(65 + oi)}.  ${formatChemPhysHtml(opt)}`;
       b.onclick = () => {
         optsWrap.querySelectorAll('.opt-btn').forEach((btn, k) => {
           btn.disabled = true;
           if (k === qz.ans) btn.classList.add('correct');
           else if (k === oi) btn.classList.add('wrong');
         });
-        fb.innerHTML = (oi === qz.ans ? '<strong style="color:var(--emerald)">✓ Spot on!</strong> ' : '<strong style="color:var(--coral)">✗ Watch that trap!</strong> ') + qz.exp;
+        fb.innerHTML = (oi === qz.ans ? '<strong style="color:var(--emerald)">✓ Spot on!</strong> ' : '<strong style="color:var(--coral)">✗ Watch that trap!</strong> ') + formatChemPhysHtml(qz.exp);
         fb.classList.add('show');
+        const scoreKey = `${s.id}_${idx || 0}`;
+        state.scores[scoreKey] = oi === qz.ans;
+        state.quizAttempts[scoreKey] = oi;
+        saveProgress();
+        renderExercisesTab(s);
+        renderMistakesTab();
         requestRedraw();
       };
       optsWrap.appendChild(b);
@@ -2409,6 +2968,14 @@ body {
     requestRedraw();
   };
   $('searchBox').oninput = e => renderSidebar(e.target.value);
+  $('btnCram').onclick = () => {
+    state.cramMode = !state.cramMode;
+    syncCramButton();
+    saveProgress();
+    showToast(state.cramMode
+      ? 'Cram Mode on: formulas and exam traps only.'
+      : 'Cram Mode off: all narration segments will play.');
+  };
   $('btnPlay').onclick = () => {
     if (state.virtualTime >= 899) { setPlaybackPosition(0, 0); state.quizTriggered = {}; }
     state.playing = !state.playing;
@@ -2456,6 +3023,27 @@ body {
     if (BRIDGE) BRIDGE.speak('TEST', 'TEST', 0, 0, 'Hello! I am your offline Piper neural tutor voice. Let us study gravitation together.', state.speed);
   };
   $('btnImportVoice').onclick = () => { if (BRIDGE) BRIDGE.openPiperVoicePicker(); };
+  $('btnExportProgress').onclick = downloadProgressBackup;
+  $('btnImportProgress').onclick = () => $('progressImportInput').click();
+  $('progressImportInput').onchange = event => {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        restoreProgressBackup(JSON.parse(String(reader.result || '')));
+      } catch (e) {
+        showToast('Progress import failed: ' + (e.message || e));
+      } finally {
+        event.target.value = '';
+      }
+    };
+    reader.onerror = () => {
+      showToast('Progress import failed: could not read the selected file.');
+      event.target.value = '';
+    };
+    reader.readAsText(file);
+  };
   $('btnCC').onclick = () => { state.captionsOn = !state.captionsOn; $('btnCC').classList.toggle('active', state.captionsOn); updateCaptionAndChips(); };
   $('btnDraw').onclick = () => {
     state.drawMode = !state.drawMode;

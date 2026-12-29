@@ -11,8 +11,8 @@ android {
         applicationId = "com.tutor.coursera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1.0-synced"
+        versionCode = 4
+        versionName = "2.4.0-batch-c"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
