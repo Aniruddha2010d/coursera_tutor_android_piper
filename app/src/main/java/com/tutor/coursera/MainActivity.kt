@@ -15,6 +15,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import org.json.JSONArray
 import org.json.JSONObject
@@ -85,6 +86,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         webView.webChromeClient = WebChromeClient()
         webView.addJavascriptInterface(AndroidTutorBridge(), "AndroidTutor")
         webView.loadUrl("file:///android_asset/index.html")
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                webView.evaluateJavascript(
+                    "(window.handleAndroidBack && window.handleAndroidBack()) === true"
+                ) { consumed ->
+                    if (consumed != "true") {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        })
     }
 
     override fun onInit(status: Int) {
@@ -202,7 +216,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         try { androidTts?.stop() } catch (_: Exception) {}
     }
 
-    private fun speakScene(sessionId: String, sceneIdx: Int, text: String, speed: Float) {
+    private fun speakScene(courseId: String, sessionId: String, sceneIdx: Int, segIdx: Int, text: String, speed: Float) {
         stopAllSpeech()
         val requestToken = speechRequestToken.incrementAndGet()
         val spd = speed.coerceIn(0.75f, 2.0f)
@@ -242,7 +256,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
             androidTts?.setPitch(1.0f)
             androidTts?.setSpeechRate(spd)
-            val utteranceId = "sc_${sessionId}_${sceneIdx}_$requestToken"
+            val utteranceId = "sc_${courseId}_${sessionId}_${sceneIdx}_${segIdx}_$requestToken"
             activeUtteranceId = utteranceId
             androidTts?.speak(joined.ifEmpty { text }, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         }
@@ -339,8 +353,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
-        fun speak(sessionId: String, sceneIdx: Int, text: String, speed: Float) {
-            speakScene(sessionId, sceneIdx, text, speed)
+        fun speak(courseId: String, sessionId: String, sceneIdx: Int, segIdx: Int, text: String, speed: Float) {
+            speakScene(courseId, sessionId, sceneIdx, segIdx, text, speed)
         }
 
         @JavascriptInterface
