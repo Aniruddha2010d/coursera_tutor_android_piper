@@ -1,160 +1,763 @@
 package com.tutor.coursera
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.media.PlaybackParams
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.webkit.WebViewAssetLoader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.ArrayDeque
 import java.util.Locale
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.sqrt
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
+    companion object {
+        private const val TAG = "CourseraTutor"
+        private const val ASSET_ORIGIN = "https://appassets.androidplatform.net"
+        private const val ENTRY_URL = "$ASSET_ORIGIN/assets/index.html"
+        private const val ASR_SAMPLE_RATE = 16_000
+        private const val MAX_PROGRESS_IMPORT_BYTES = 5 * 1024 * 1024
+        private const val MAX_PENDING_JS_EVENTS = 64
+    }
+
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var fullscreenContainer: FrameLayout
     private lateinit var webView: WebView
+    private lateinit var assetLoader: WebViewAssetLoader
     private lateinit var piper: PiperEngine
+
+    private var customFullscreenView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
     private var androidTts: TextToSpeech? = null
-    private var androidTtsReady = false
-    private var voiceBackend: String = "piper" // "piper" (default) or "system"
+    @Volatile private var androidTtsReady = false
+    @Volatile private var voiceBackend: String = "piper"
+
+    private val audioLock = Any()
     private var mediaPlayer: MediaPlayer? = null
+    private var mediaProgressJob: Job? = null
+    private var speakDispatchJob: Job? = null
+
+    private val speechGeneration = AtomicLong(0L)
     @Volatile private var activeUtteranceId: String? = null
-    private val speechRequestToken = AtomicInteger(0)
+    @Volatile private var activeBackend: String = "piper"
+    @Volatile private var activeSpeed: Float = 1.0f
+    @Volatile private var activeVolume: Float = 1.0f
+    @Volatile private var pausedByAudioFocus: Boolean = false
+    private val seedingComplete = CompletableDeferred<Unit>()
+
+    private data class SystemTtsMeta(
+        val utteranceId: String,
+        val generation: Long,
+        val sentenceIndex: Int,
+        val sentenceCount: Int,
+        val charStart: Int,
+        val charEnd: Int,
+        val estMs: Long,
+        val baseElapsedMs: Long,
+        val totalDurationMs: Long
+    )
+
+    private val systemTtsMap = ConcurrentHashMap<String, SystemTtsMeta>()
+
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private var audioFocusRequest: AudioFocusRequest? = null
     @Volatile private var audioFocusHeld = false
+
+    private val uiReady = AtomicBoolean(false)
+    private val webViewDestroyed = AtomicBoolean(false)
+    private val pendingJsEventsLock = Any()
+    private val pendingJsEvents = ArrayDeque<Pair<String, JSONObject>>()
+
+    private val asrListening = AtomicBoolean(false)
+    @Volatile private var asrReady = false
+    @Volatile private var asrModelName = "Not installed"
+    @Volatile private var asrJob: Job? = null
+    @Volatile private var activeAsrRequestId: String = ""
+    @Volatile private var activeAsrMode: String = "command"
+    @Volatile private var pendingAsrPermissionRequest: Pair<String, String>? = null
+
+    @Volatile private var pendingCoursePickRequestId: String = ""
+    @Volatile private var pendingVoicePickRequestId: String = ""
+    @Volatile private var pendingProgressImportRequestId: String = ""
+    @Volatile private var pendingProgressExport: Pair<String, String>? = null
+
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (change == AudioManager.AUDIOFOCUS_LOSS) {
-            runOnUiThread {
-                stopAllSpeech()
-                emitJs("window.onAudioFocusLost && window.onAudioFocusLost();")
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                pausedByAudioFocus = false
+                stopAllSpeech(emitStopped = true)
+                emitEvent("audioFocusChanged", JSONObject().put("state", "lost"))
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                pauseActiveSpeechInternal(fromAudioFocus = true)
+                emitEvent("audioFocusChanged", JSONObject().put("state", "lost_transient"))
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                pauseActiveSpeechInternal(fromAudioFocus = true)
+                emitEvent("audioFocusChanged", JSONObject().put("state", "ducked"))
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (pausedByAudioFocus) {
+                    pausedByAudioFocus = false
+                    resumePausedSpeechInternal()
+                }
+                emitEvent("audioFocusChanged", JSONObject().put("state", "gained"))
             }
         }
     }
 
-    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val pickCourseLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            val reqId = pendingCoursePickRequestId
+            pendingCoursePickRequestId = ""
+            if (uri != null) {
+                importCourseUri(reqId, uri)
+            } else if (reqId.isNotEmpty()) {
+                emitEvent(
+                    "courseImported",
+                    JSONObject()
+                        .put("requestId", reqId)
+                        .put("ok", false)
+                        .put("filename", JSONObject.NULL)
+                        .put("summary", JSONObject.NULL)
+                        .put("error", "Import cancelled")
+                )
+            }
+        }
 
-    private val pickCourseLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) importCourseUri(uri)
-    }
+    private val pickVoiceLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            val reqId = pendingVoicePickRequestId
+            pendingVoicePickRequestId = ""
+            if (uri != null) {
+                importPiperVoiceUri(reqId, uri)
+            }
+        }
 
-    private val pickVoiceLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) importPiperVoiceUri(uri)
-    }
+    private val exportProgressLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+            val pending = pendingProgressExport
+            pendingProgressExport = null
+            if (pending == null) return@registerForActivityResult
+            val (reqId, payloadJson) = pending
+            if (uri == null) {
+                emitEvent(
+                    "progressExported",
+                    JSONObject()
+                        .put("requestId", reqId)
+                        .put("ok", false)
+                        .put("displayName", JSONObject.NULL)
+                        .put("error", "Export cancelled")
+                )
+                return@registerForActivityResult
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payloadJson.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: throw IllegalStateException("Could not open destination document")
+                    val name = queryDisplayName(uri)
+                    emitEvent(
+                        "progressExported",
+                        JSONObject()
+                            .put("requestId", reqId)
+                            .put("ok", true)
+                            .put("displayName", name)
+                            .put("error", JSONObject.NULL)
+                    )
+                } catch (e: Exception) {
+                    emitEvent(
+                        "progressExported",
+                        JSONObject()
+                            .put("requestId", reqId)
+                            .put("ok", false)
+                            .put("displayName", JSONObject.NULL)
+                            .put("error", e.message ?: "Export failed")
+                    )
+                }
+            }
+        }
+
+    private val importProgressLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            val reqId = pendingProgressImportRequestId
+            pendingProgressImportRequestId = ""
+            if (uri == null) {
+                if (reqId.isNotEmpty()) {
+                    emitEvent(
+                        "progressImported",
+                        JSONObject()
+                            .put("requestId", reqId)
+                            .put("ok", false)
+                            .put("payload", JSONObject.NULL)
+                            .put("error", "Import cancelled")
+                    )
+                }
+                return@registerForActivityResult
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val bytes = contentResolver.openInputStream(uri)?.use { inp ->
+                        val data = inp.readBytes()
+                        if (data.size > MAX_PROGRESS_IMPORT_BYTES) {
+                            throw IllegalStateException("Backup file exceeds 5 MB limit")
+                        }
+                        data
+                    } ?: throw IllegalStateException("Could not read selected backup file")
+                    val parsed = JSONObject(bytes.toString(Charsets.UTF_8))
+                    emitEvent(
+                        "progressImported",
+                        JSONObject()
+                            .put("requestId", reqId)
+                            .put("ok", true)
+                            .put("payload", parsed)
+                            .put("error", JSONObject.NULL)
+                    )
+                } catch (e: Exception) {
+                    emitEvent(
+                        "progressImported",
+                        JSONObject()
+                            .put("requestId", reqId)
+                            .put("ok", false)
+                            .put("payload", JSONObject.NULL)
+                            .put("error", e.message ?: "Invalid progress backup JSON")
+                    )
+                }
+            }
+        }
+
+    private val micPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val pending = pendingAsrPermissionRequest
+            pendingAsrPermissionRequest = null
+            if (pending == null) return@registerForActivityResult
+            val (reqId, mode) = pending
+            if (granted) {
+                beginAsrCapture(reqId, mode)
+            } else {
+                emitAsrState(
+                    requestId = reqId,
+                    state = "permission_required",
+                    mode = mode,
+                    rmsLevel = 0.0,
+                    error = "Microphone permission denied."
+                )
+            }
+        }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        seedBundledCourses()
+        configureBlueWhiteSystemBars()
 
-        // Initialize built-in offline Piper VITS neural voice (en_US-ryan-medium)
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#EFF6FF"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#EFF6FF"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        fullscreenContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        rootContainer.addView(webView)
+        rootContainer.addView(fullscreenContainer)
+        setContentView(rootContainer)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            if (customFullscreenView != null) {
+                view.setPadding(0, 0, 0, 0)
+            } else {
+                val sys = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+            }
+            insets
+        }
+
+        assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
         piper = PiperEngine(
             context = this,
-            onStatus = { msg ->
-                emitJs("window.onPiperStatus && window.onPiperStatus(${JSONObject.quote(msg)}, ${piper.ready}, ${JSONObject.quote(piper.activeModelName)});")
-            },
-            onSpeakingChanged = { active, token ->
-                runOnUiThread {
-                    if (piper.isSpeechTokenCurrent(token)) {
-                        if (!active) releasePlaybackAudioFocus()
-                        webView.evaluateJavascript("window.onTtsState && window.onTtsState($active);", null)
+            onStatusChanged = { snap -> emitPiperStatus(snap) },
+            onStateChanged = { event ->
+                if (event.utteranceId == activeUtteranceId) {
+                    if (event.state in setOf("completed", "stopped", "error")) {
+                        releasePlaybackAudioFocus()
                     }
+                    emitEvent(
+                        "ttsState",
+                        JSONObject()
+                            .put("utteranceId", event.utteranceId)
+                            .put("state", event.state)
+                            .put("backend", event.backend)
+                            .put("error", event.error ?: JSONObject.NULL)
+                    )
+                }
+            },
+            onProgress = { prog ->
+                if (prog.utteranceId == activeUtteranceId) {
+                    emitEvent(
+                        "ttsProgress",
+                        JSONObject()
+                            .put("utteranceId", prog.utteranceId)
+                            .put("sentenceIndex", prog.sentenceIndex)
+                            .put("sentenceCount", prog.sentenceCount)
+                            .put("charStart", prog.charStart)
+                            .put("charEnd", prog.charEnd)
+                            .put("elapsedMs", prog.elapsedMs)
+                            .put("durationMs", prog.durationMs)
+                            .put("fraction", prog.fraction)
+                    )
                 }
             }
         )
         piper.initAsync()
 
-        // Secondary fallback: Android native TTS
         androidTts = TextToSpeech(this, this)
+        seedBundledCoursesAsync()
+        initTinyAsrAsync()
 
-        webView = WebView(this)
-        setContentView(webView)
+        val settings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.mediaPlaybackRequiresUserGesture = false
+        settings.cacheMode = WebSettings.LOAD_DEFAULT
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
 
-        val s = webView.settings
-        s.javaScriptEnabled = true
-        s.domStorageEnabled = true
-        s.allowFileAccess = true
-        s.allowContentAccess = true
-        s.mediaPlaybackRequiresUserGesture = false
-        s.cacheMode = WebSettings.LOAD_DEFAULT
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                return assetLoader.shouldInterceptRequest(request.url)
+            }
 
-        webView.webViewClient = WebViewClient()
-        webView.webChromeClient = WebChromeClient()
-        webView.addJavascriptInterface(AndroidTutorBridge(), "AndroidTutor")
-        webView.loadUrl("file:///android_asset/index.html")
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest
+            ): Boolean {
+                val url = request.url.toString()
+                return !url.startsWith(ASSET_ORIGIN)
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null || customFullscreenView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customFullscreenView = view
+                customViewCallback = callback
+                fullscreenContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+                fullscreenContainer.visibility = View.VISIBLE
+                rootContainer.setPadding(0, 0, 0, 0)
+                WindowInsetsControllerCompat(window, window.decorView).apply {
+                    hide(WindowInsetsCompat.Type.systemBars())
+                    systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            }
+
+            override fun onHideCustomView() {
+                exitCustomFullscreen()
+            }
+        }
+
+        val jsBridge = AndroidTutorBridge()
+        webView.addJavascriptInterface(jsBridge, "AndroidBridge")
+        webView.addJavascriptInterface(jsBridge, "AndroidTutor")
+
+        if (savedInstanceState != null) {
+            val restored = webView.restoreState(savedInstanceState)
+            if (restored == null) {
+                webView.loadUrl(ENTRY_URL)
+            }
+        } else {
+            webView.loadUrl(ENTRY_URL)
+        }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (customFullscreenView != null) {
+                    exitCustomFullscreen()
+                    return
+                }
+                if (webViewDestroyed.get()) {
+                    finish()
+                    return
+                }
                 webView.evaluateJavascript(
-                    "(window.handleAndroidBack && window.handleAndroidBack()) === true"
+                    "(typeof window.handleAndroidBack === 'function' && window.handleAndroidBack()) === true"
                 ) { consumed ->
+                    if (isFinishing || isDestroyed) return@evaluateJavascript
                     if (consumed != "true") {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                        isEnabled = true
+                        if (webView.canGoBack()) {
+                            webView.goBack()
+                        } else {
+                            finish()
+                        }
                     }
                 }
             }
         })
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            androidTts?.language = Locale.US
-            androidTtsReady = true
-            androidTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    emitUtteranceStateIfCurrent(true, utteranceId)
-                }
-                override fun onDone(utteranceId: String?) {
-                    emitUtteranceStateIfCurrent(false, utteranceId)
-                }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    emitUtteranceStateIfCurrent(false, utteranceId)
-                }
-            })
+    @Suppress("DEPRECATION")
+    private fun configureBlueWhiteSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.parseColor("#FFFFFF")
+        window.navigationBarColor = Color.parseColor("#EFF6FF")
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
         }
+    }
+
+    private fun exitCustomFullscreen() {
+        val view = customFullscreenView ?: return
+        fullscreenContainer.removeView(view)
+        fullscreenContainer.visibility = View.GONE
+        customFullscreenView = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            show(WindowInsetsCompat.Type.systemBars())
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!webViewDestroyed.get()) {
+            webView.saveState(outState)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!webViewDestroyed.get()) {
+            webView.onResume()
+        }
+    }
+
+    override fun onPause() {
+        stopAsrCaptureInternal(emitFinal = false)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations && activeUtteranceId != null) {
+            pauseActiveSpeechInternal(fromAudioFocus = false)
+        }
+        if (!webViewDestroyed.get()) {
+            webView.onPause()
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        webViewDestroyed.set(true)
+        stopAsrCaptureInternal(emitFinal = false)
+        stopAllSpeech(emitStopped = false)
+        piper.release()
+        try {
+            androidTts?.stop()
+            androidTts?.shutdown()
+        } catch (_: Exception) {}
+        androidTts = null
+
+        try {
+            RustBridge.asrRelease()
+        } catch (_: Exception) {}
+
+        try {
+            webView.removeJavascriptInterface("AndroidBridge")
+            webView.removeJavascriptInterface("AndroidTutor")
+            webView.stopLoading()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        } catch (_: Exception) {}
+
+        super.onDestroy()
+    }
+
+    override fun onInit(status: Int) {
+        if (status != TextToSpeech.SUCCESS) {
+            androidTtsReady = false
+            return
+        }
+        androidTts?.language = Locale.US
+        androidTtsReady = true
+        androidTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                val meta = utteranceId?.let { systemTtsMap[it] } ?: return
+                if (meta.generation != speechGeneration.get()) return
+                if (meta.sentenceIndex == 0) {
+                    emitEvent(
+                        "ttsState",
+                        JSONObject()
+                            .put("utteranceId", meta.utteranceId)
+                            .put("state", "playing")
+                            .put("backend", "system")
+                            .put("error", JSONObject.NULL)
+                    )
+                }
+                emitEvent(
+                    "ttsProgress",
+                    JSONObject()
+                        .put("utteranceId", meta.utteranceId)
+                        .put("sentenceIndex", meta.sentenceIndex)
+                        .put("sentenceCount", meta.sentenceCount)
+                        .put("charStart", meta.charStart)
+                        .put("charEnd", meta.charEnd)
+                        .put("elapsedMs", meta.baseElapsedMs)
+                        .put("durationMs", meta.totalDurationMs)
+                        .put(
+                            "fraction",
+                            (meta.baseElapsedMs.toDouble() / meta.totalDurationMs.toDouble().coerceAtLeast(1.0))
+                                .coerceIn(0.0, 1.0)
+                        )
+                )
+            }
+
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                val meta = utteranceId?.let { systemTtsMap[it] } ?: return
+                if (meta.generation != speechGeneration.get()) return
+                val span = (meta.charEnd - meta.charStart).coerceAtLeast(1)
+                val innerFrac = (end.toDouble() / span.toDouble()).coerceIn(0.0, 1.0)
+                val elapsed = meta.baseElapsedMs + (meta.estMs * innerFrac).toLong()
+                emitEvent(
+                    "ttsProgress",
+                    JSONObject()
+                        .put("utteranceId", meta.utteranceId)
+                        .put("sentenceIndex", meta.sentenceIndex)
+                        .put("sentenceCount", meta.sentenceCount)
+                        .put("charStart", meta.charStart + start.coerceAtLeast(0))
+                        .put("charEnd", (meta.charStart + end).coerceAtMost(meta.charEnd))
+                        .put("elapsedMs", elapsed)
+                        .put("durationMs", meta.totalDurationMs)
+                        .put(
+                            "fraction",
+                            (elapsed.toDouble() / meta.totalDurationMs.toDouble().coerceAtLeast(1.0))
+                                .coerceIn(0.0, 1.0)
+                        )
+                )
+            }
+
+            override fun onDone(utteranceId: String?) {
+                val meta = utteranceId?.let { systemTtsMap.remove(it) } ?: return
+                if (meta.generation != speechGeneration.get()) return
+                if (meta.sentenceIndex == meta.sentenceCount - 1) {
+                    releasePlaybackAudioFocus()
+                    emitEvent(
+                        "ttsProgress",
+                        JSONObject()
+                            .put("utteranceId", meta.utteranceId)
+                            .put("sentenceIndex", meta.sentenceIndex)
+                            .put("sentenceCount", meta.sentenceCount)
+                            .put("charStart", meta.charStart)
+                            .put("charEnd", meta.charEnd)
+                            .put("elapsedMs", meta.totalDurationMs)
+                            .put("durationMs", meta.totalDurationMs)
+                            .put("fraction", 1.0)
+                    )
+                    emitEvent(
+                        "ttsState",
+                        JSONObject()
+                            .put("utteranceId", meta.utteranceId)
+                            .put("state", "completed")
+                            .put("backend", "system")
+                            .put("error", JSONObject.NULL)
+                    )
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                handleSystemTtsError(utteranceId, -1)
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                handleSystemTtsError(utteranceId, errorCode)
+            }
+        })
+    }
+
+    private fun handleSystemTtsError(utteranceId: String?, errorCode: Int) {
+        val meta = utteranceId?.let { systemTtsMap.remove(it) } ?: return
+        if (meta.generation != speechGeneration.get()) return
+        releasePlaybackAudioFocus()
+        emitEvent(
+            "ttsState",
+            JSONObject()
+                .put("utteranceId", meta.utteranceId)
+                .put("state", "error")
+                .put("backend", "system")
+                .put("error", "Android TTS error (code $errorCode)")
+        )
     }
 
     private fun coursesDir(): File = File(filesDir, "courses").apply { mkdirs() }
     private fun audioDir(): File = File(filesDir, "audio").apply { mkdirs() }
+    private fun asrDir(): File = File(filesDir, "tinyasr").apply { mkdirs() }
 
-    private fun seedBundledCourses() {
-        try {
-            val prefs = getSharedPreferences("course_seed", MODE_PRIVATE)
-            val version = packageManager.getPackageInfo(packageName, 0).versionCode
-            if (version <= prefs.getInt("seeded_version", 0)) return
-            val bundled = assets.list("courses").orEmpty().filter { it.endsWith(".course.json") }
-            val targetDir = coursesDir()
-            bundled.forEach { name ->
-                val dst = File(targetDir, name)
-                assets.open("courses/$name").use { inp ->
-                    FileOutputStream(dst).use { out -> inp.copyTo(out) }
+    private fun resolveSafeCourseFile(filename: String): File? {
+        if (filename.isBlank() || filename.contains('/') || filename.contains('\\') || filename.contains("..")) {
+            return null
+        }
+        val base = coursesDir().canonicalFile
+        val candidate = File(base, filename).canonicalFile
+        val prefix = base.path + File.separator
+        return if (candidate.path.startsWith(prefix) && candidate.isFile) candidate else null
+    }
+
+    private fun seedBundledCoursesAsync() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val prefs = getSharedPreferences("course_seed", MODE_PRIVATE)
+                val pkgInfo = packageManager.getPackageInfo(packageName, 0)
+                val version = PackageInfoCompat.getLongVersionCode(pkgInfo)
+                if (version <= prefs.getLong("seeded_version_long", 0L)) return@launch
+
+                val bundled = assets.list("courses").orEmpty().filter { it.endsWith(".course.json") }
+                val targetDir = coursesDir()
+                bundled.forEach { name ->
+                    val dst = File(targetDir, name)
+                    val tmp = File(targetDir, ".$name.${System.nanoTime()}.tmp")
+                    assets.open("courses/$name").use { inp ->
+                        FileOutputStream(tmp).use { out -> inp.copyTo(out) }
+                    }
+                    if (!tmp.renameTo(dst)) {
+                        tmp.copyTo(dst, overwrite = true)
+                        tmp.delete()
+                    }
                 }
+                prefs.edit().putLong("seeded_version_long", version).apply()
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not seed bundled courses", e)
+            } finally {
+                seedingComplete.complete(Unit)
             }
-            prefs.edit().putInt("seeded_version", version).putStringSet("seeded_files", bundled.toSet()).apply()
-        } catch (e: Exception) {
-            Log.e("CourseraTutor", "Could not seed bundled courses", e)
+        }
+    }
+
+    private fun initTinyAsrAsync() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val target = asrDir()
+            try {
+                val bundled = assets.list("tinyasr").orEmpty()
+                if (bundled.isNotEmpty() && target.listFiles().isNullOrEmpty()) {
+                    copyAssetFolder("tinyasr", target)
+                }
+            } catch (_: Exception) {}
+
+            val res = RustBridge.asrInit(target.absolutePath, 2)
+            if (res.ok && res.data != null) {
+                asrReady = res.data.optBoolean("ready", true)
+                asrModelName = res.data.optString("model_name", "tinyasr")
+                emitAsrState("", "ready", activeAsrMode, 0.0, null)
+            } else {
+                asrReady = false
+                asrModelName = "Not installed"
+                emitAsrState("", "unavailable", activeAsrMode, 0.0, res.error)
+            }
+        }
+    }
+
+    private fun copyAssetFolder(assetPath: String, dstDir: File) {
+        val list = assets.list(assetPath) ?: return
+        if (list.isEmpty()) {
+            if (assetPath.endsWith("/.keep")) return
+            dstDir.parentFile?.mkdirs()
+            assets.open(assetPath).use { inp ->
+                FileOutputStream(dstDir).use { out -> inp.copyTo(out) }
+            }
+        } else {
+            dstDir.mkdirs()
+            for (child in list) {
+                if (child == ".keep") continue
+                copyAssetFolder("$assetPath/$child", File(dstDir, child))
+            }
         }
     }
 
@@ -166,189 +769,637 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         return uri.lastPathSegment ?: "file"
     }
 
-    private fun importCourseUri(uri: Uri) {
-        bgExecutor.execute {
+    private fun importCourseUri(requestId: String, uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val displayName = queryDisplayName(uri)
+            val ext = if (displayName.endsWith(".zip", ignoreCase = true)) ".zip" else ".json"
+            val tmpFile = File.createTempFile("course-import-", ext, cacheDir)
             try {
-                val displayName = queryDisplayName(uri)
-                val mimeType = contentResolver.getType(uri)?.lowercase(Locale.ROOT).orEmpty()
-                val isZip = displayName.endsWith(".zip", ignoreCase = true) ||
-                    mimeType == "application/zip" || mimeType == "application/x-zip-compressed"
-                if (isZip) {
-                    val zipFile = File.createTempFile("course-import-", ".zip", cacheDir)
-                    val extractDir = File(cacheDir, "course-import-${System.nanoTime()}")
-                    try {
-                        contentResolver.openInputStream(uri)?.use { input ->
-                            FileOutputStream(zipFile).use { output -> input.copyTo(output) }
-                        } ?: throw IllegalStateException("Could not read selected ZIP file")
-                        val extraction = JSONObject(
-                            RustBridge.nativeExtractCourseZip(zipFile.absolutePath, extractDir.absolutePath)
-                        )
-                        if (!extraction.optBoolean("ok", false)) {
-                            emitJs("window.onAppToast && window.onAppToast(${JSONObject.quote(extraction.optString("error", "Invalid course ZIP"))});")
-                            return@execute
-                        }
-                        val courseJson = extraction.getString("course_json")
-                        val validated = RustBridge.nativeValidateCourseJson(courseJson)
-                        importValidatedCourse(validated, extraction.optString("entry_name", displayName))
-                    } finally {
-                        zipFile.delete()
-                        extractDir.deleteRecursively()
-                    }
-                    return@execute
+                emitImportProgress(requestId, "copying", 20, "Reading $displayName\u2026")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tmpFile).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Could not read selected file")
+
+                emitImportProgress(requestId, "validating", 65, "Validating course pack in Rust\u2026")
+                val res = RustBridge.importCourseFile(tmpFile.absolutePath, coursesDir().absolutePath)
+                if (!res.ok || res.data == null) {
+                    emitEvent(
+                        "courseImported",
+                        JSONObject()
+                            .put("requestId", requestId)
+                            .put("ok", false)
+                            .put("filename", JSONObject.NULL)
+                            .put("summary", JSONObject.NULL)
+                            .put("error", res.error ?: "Invalid course pack")
+                    )
+                    return@launch
                 }
-                val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: throw IllegalStateException("Could not read selected file")
-                val validated = RustBridge.nativeValidateCourseJson(raw)
-                importValidatedCourse(validated, displayName)
+
+                emitImportProgress(requestId, "saving", 100, "Course saved")
+                emitEvent(
+                    "courseImported",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("filename", res.data.optString("filename"))
+                        .put("summary", res.data.optJSONObject("summary") ?: JSONObject.NULL)
+                        .put("error", JSONObject.NULL)
+                )
             } catch (e: Exception) {
-                emitJs("window.onAppToast && window.onAppToast(${JSONObject.quote("Import error: ${e.message}")});")
+                emitEvent(
+                    "courseImported",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("filename", JSONObject.NULL)
+                        .put("summary", JSONObject.NULL)
+                        .put("error", e.message ?: "Course import failed")
+                )
+            } finally {
+                tmpFile.delete()
             }
         }
     }
 
-    private fun importValidatedCourse(validated: String, sourceName: String) {
-        val result = JSONObject(validated)
-        if (!result.optBoolean("ok", false)) {
-            emitJs("window.onAppToast && window.onAppToast(${JSONObject.quote(result.optString("error", "Invalid course JSON"))});")
-            return
+    private fun importPiperVoiceUri(requestId: String, uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val name = queryDisplayName(uri)
+            if (!name.endsWith(".tar.bz2", ignoreCase = true)) {
+                emitToast("warn", "Select a sherpa-onnx Piper voice .tar.bz2 archive.")
+                return@launch
+            }
+            val tmp = File(cacheDir, "piper-voice-${System.nanoTime()}.tar.bz2")
+            try {
+                emitToast("info", "Unpacking Piper voice in Rust\u2026")
+                contentResolver.openInputStream(uri)?.use { inp ->
+                    FileOutputStream(tmp).use { out -> inp.copyTo(out) }
+                } ?: throw IllegalStateException("Could not open selected archive")
+
+                val customDir = File(filesDir, "piper_custom")
+                val res = RustBridge.extractPiperTarBz2(tmp.absolutePath, customDir.absolutePath)
+                if (!res.ok) {
+                    emitToast("error", res.error ?: "Failed to extract Piper archive")
+                    return@launch
+                }
+                piper.reloadFromDirectoryAsync(customDir)
+                emitToast("success", "Switched to custom Piper voice: ${res.data?.optString("model_name") ?: name}")
+            } catch (e: Exception) {
+                emitToast("error", "Voice import error: ${e.message}")
+            } finally {
+                tmp.delete()
+            }
         }
-        val courseObj = result.getJSONObject("course")
-        val cid = courseObj.optString("course_id", "imported").replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        val outFile = File(coursesDir(), "$cid.course.json")
-        outFile.writeText(courseObj.toString())
-        val jsPayload = JSONObject.quote(courseObj.toString())
-        emitJs("window.onCourseLoaded && window.onCourseLoaded($jsPayload, ${JSONObject.quote(sourceName)});")
     }
 
     private fun requestPlaybackAudioFocus(): Boolean {
-        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener(audioFocusListener)
-                .setWillPauseWhenDucked(true)
-                .build()
-            audioFocusRequest = request
-            audioManager.requestAudioFocus(request)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
             )
-        }
-        audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        return audioFocusHeld
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .setWillPauseWhenDucked(true)
+            .build()
+        audioFocusRequest = request
+        val granted = audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        audioFocusHeld = granted
+        return granted
     }
 
     private fun releasePlaybackAudioFocus() {
         if (!audioFocusHeld) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusListener)
-        }
+        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         audioFocusHeld = false
     }
 
-    private fun importPiperVoiceUri(uri: Uri) {
-        bgExecutor.execute {
-            try {
-                val name = queryDisplayName(uri)
-                if (!name.endsWith(".tar.bz2")) {
-                    emitJs("window.onAppToast && window.onAppToast('Select a sherpa-onnx Piper voice .tar.bz2 archive (e.g. vits-piper-en_US-lessac-medium.tar.bz2).');")
-                    return@execute
-                }
-                val tmp = File(cacheDir, name)
-                emitJs("window.onAppToast && window.onAppToast('Unpacking Piper voice in Rust...');")
-                contentResolver.openInputStream(uri)?.use { inp ->
-                    FileOutputStream(tmp).use { out -> inp.copyTo(out) }
-                }
-                val customDir = File(filesDir, "piper_custom").apply {
-                    if (exists()) deleteRecursively()
-                    mkdirs()
-                }
-                val res = JSONObject(RustBridge.nativeExtractPiperTarBz2(tmp.absolutePath, customDir.absolutePath))
-                tmp.delete()
-                if (!res.optBoolean("ok", false)) {
-                    emitJs("window.onAppToast && window.onAppToast(${JSONObject.quote(res.optString("error"))});")
-                    return@execute
-                }
-                piper.reloadFromDirectoryAsync(customDir)
-                emitJs("window.onAppToast && window.onAppToast('Switched to custom Piper voice!');")
-            } catch (e: Exception) {
-                emitJs("window.onAppToast && window.onAppToast(${JSONObject.quote("Voice import error: ${e.message}")});")
+    private fun pauseActiveSpeechInternal(fromAudioFocus: Boolean) {
+        if (activeUtteranceId == null) return
+        pausedByAudioFocus = fromAudioFocus
+        when (activeBackend) {
+            "piper" -> {
+                piper.pause()
+                if (!fromAudioFocus) releasePlaybackAudioFocus()
+            }
+            "mp3" -> synchronized(audioLock) {
+                try {
+                    if (mediaPlayer?.isPlaying == true) {
+                        mediaPlayer?.pause()
+                        if (!fromAudioFocus) releasePlaybackAudioFocus()
+                        activeUtteranceId?.let { uid ->
+                            emitEvent(
+                                "ttsState",
+                                JSONObject()
+                                    .put("utteranceId", uid)
+                                    .put("state", "paused")
+                                    .put("backend", "mp3")
+                                    .put("error", JSONObject.NULL)
+                            )
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+            "system" -> stopAllSpeech(emitStopped = true)
+        }
+    }
+
+    private fun resumePausedSpeechInternal() {
+        val uid = activeUtteranceId ?: return
+        if (!audioFocusHeld && !requestPlaybackAudioFocus()) {
+            emitEvent("audioFocusChanged", JSONObject().put("state", "lost"))
+            return
+        }
+        pausedByAudioFocus = false
+        when (activeBackend) {
+            "piper" -> piper.resume()
+            "mp3" -> synchronized(audioLock) {
+                try {
+                    mediaPlayer?.playbackParams = PlaybackParams().setSpeed(activeSpeed)
+                    mediaPlayer?.start()
+                    emitEvent(
+                        "ttsState",
+                        JSONObject()
+                            .put("utteranceId", uid)
+                            .put("state", "playing")
+                            .put("backend", "mp3")
+                            .put("error", JSONObject.NULL)
+                    )
+                } catch (_: Exception) {}
             }
         }
     }
 
-    private fun stopAllSpeech() {
-        speechRequestToken.incrementAndGet()
-        activeUtteranceId = null
-        piper.stop()
-        try {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-            mediaPlayer = null
-        } catch (_: Exception) {}
-        try { androidTts?.stop() } catch (_: Exception) {}
-        releasePlaybackAudioFocus()
+    private fun setPlaybackSpeedInternal(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        activeSpeed = clamped
+        when (activeBackend) {
+            "piper" -> piper.setSpeed(clamped)
+            "mp3" -> synchronized(audioLock) {
+                try {
+                    if (mediaPlayer?.isPlaying == true) {
+                        mediaPlayer?.playbackParams = PlaybackParams().setSpeed(clamped)
+                    }
+                } catch (_: Exception) {}
+            }
+            "system" -> {
+                try {
+                    androidTts?.setSpeechRate(clamped)
+                } catch (_: Exception) {}
+            }
+        }
     }
 
-    private fun speakScene(courseId: String, sessionId: String, sceneIdx: Int, segIdx: Int, text: String, speed: Float) {
-        stopAllSpeech()
-        if (!requestPlaybackAudioFocus()) {
-            emitJs("window.onAudioFocusLost && window.onAudioFocusLost();")
-            return
-        }
-        val requestToken = speechRequestToken.incrementAndGet()
-        val spd = speed.coerceIn(0.75f, 2.0f)
-        val subject = courseSubject(courseId)
-
-        // Priority 1: Pre-rendered offline MP3 in filesDir/audio/ if present
-        val mp3 = File(audioDir(), "${sessionId}_${sceneIdx}.mp3")
-        if (mp3.exists()) {
+    private fun setPlaybackVolumeInternal(volume: Float) {
+        val clamped = volume.coerceIn(0.0f, 1.0f)
+        activeVolume = clamped
+        piper.setVolume(clamped)
+        synchronized(audioLock) {
             try {
-                val mp = MediaPlayer()
-                mp.setDataSource(mp3.absolutePath)
-                mp.prepare()
-                mp.playbackParams = PlaybackParams().setSpeed(spd)
-                mp.setOnCompletionListener {
-                    emitSpeechStateIfCurrent(false, requestToken)
-                }
-                mp.start()
-                mediaPlayer = mp
-                emitSpeechStateIfCurrent(true, requestToken)
-                return
+                mediaPlayer?.setVolume(clamped, clamped)
             } catch (_: Exception) {}
         }
+    }
 
-        // Priority 2: Built-in Offline Piper VITS Neural Voice (Human Voice!)
-        if (voiceBackend == "piper" && piper.ready) {
-            piper.speak(text, spd, subject)
+    private fun stopAllSpeech(emitStopped: Boolean) {
+        speechGeneration.incrementAndGet()
+        pausedByAudioFocus = false
+        val prevUid = activeUtteranceId
+        val prevBackend = activeBackend
+        activeUtteranceId = null
+
+        speakDispatchJob?.cancel()
+        speakDispatchJob = null
+        mediaProgressJob?.cancel()
+        mediaProgressJob = null
+        systemTtsMap.clear()
+
+        piper.stop()
+
+        synchronized(audioLock) {
+            try {
+                mediaPlayer?.stop()
+            } catch (_: Exception) {}
+            try {
+                mediaPlayer?.release()
+            } catch (_: Exception) {}
+            mediaPlayer = null
+        }
+
+        try {
+            androidTts?.stop()
+        } catch (_: Exception) {}
+
+        releasePlaybackAudioFocus()
+
+        if (emitStopped && prevUid != null && prevBackend != "piper") {
+            emitEvent(
+                "ttsState",
+                JSONObject()
+                    .put("utteranceId", prevUid)
+                    .put("state", "stopped")
+                    .put("backend", prevBackend)
+                    .put("error", JSONObject.NULL)
+            )
+        }
+    }
+
+    private fun speakScene(
+        utteranceId: String,
+        courseId: String,
+        sessionId: String,
+        sceneIdx: Int,
+        segIdx: Int,
+        text: String,
+        speed: Float
+    ) {
+        stopAllSpeech(emitStopped = false)
+        if (!requestPlaybackAudioFocus()) {
+            emitEvent("audioFocusChanged", JSONObject().put("state", "lost"))
+            emitEvent(
+                "ttsState",
+                JSONObject()
+                    .put("utteranceId", utteranceId)
+                    .put("state", "error")
+                    .put("backend", voiceBackend)
+                    .put("error", "Audio focus denied")
+            )
             return
         }
 
-        // Priority 3: Fallback to Android Native TTS (clean pitch=1.0)
-        if (androidTtsReady && androidTts != null) {
-            val cleanArr = JSONArray(RustBridge.nativePreparePiperSentencesForSubject(text, subject))
-            val joined = buildString {
-                for (i in 0 until cleanArr.length()) {
-                    if (i > 0) append(' ')
-                    append(cleanArr.optString(i))
+        val myGen = speechGeneration.incrementAndGet()
+        activeUtteranceId = utteranceId
+        val spd = speed.coerceIn(0.5f, 2.0f)
+        activeSpeed = spd
+        val subject = courseSubject(courseId)
+
+        speakDispatchJob = lifecycleScope.launch(Dispatchers.IO) {
+            if (myGen != speechGeneration.get()) return@launch
+
+            val safeSession = sessionId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val mp3 = File(audioDir(), "${safeSession}_${sceneIdx}_${segIdx}.mp3")
+                .takeIf { it.isFile }
+                ?: File(audioDir(), "${safeSession}_${sceneIdx}.mp3").takeIf { it.isFile }
+
+            if (mp3 != null && startMp3Playback(utteranceId, mp3, spd, myGen)) {
+                return@launch
+            }
+
+            if (voiceBackend == "piper" && piper.ready) {
+                activeBackend = "piper"
+                piper.speak(utteranceId, text, spd, subject)
+                return@launch
+            }
+
+            val sysTts = androidTts
+            if (androidTtsReady && sysTts != null) {
+                activeBackend = "system"
+                startSystemTtsPlayback(sysTts, utteranceId, text, subject, spd, myGen)
+                return@launch
+            }
+
+            releasePlaybackAudioFocus()
+            if (myGen == speechGeneration.get()) {
+                activeUtteranceId = null
+                emitEvent(
+                    "ttsState",
+                    JSONObject()
+                        .put("utteranceId", utteranceId)
+                        .put("state", "error")
+                        .put("backend", voiceBackend)
+                        .put("error", "No speech backend is ready yet.")
+                )
+            }
+        }
+    }
+
+    private fun startMp3Playback(
+        utteranceId: String,
+        mp3: File,
+        speed: Float,
+        generation: Long
+    ): Boolean {
+        return try {
+            val mp = MediaPlayer()
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            mp.setDataSource(mp3.absolutePath)
+            mp.prepare()
+            if (generation != speechGeneration.get()) {
+                mp.release()
+                return true
+            }
+            mp.playbackParams = PlaybackParams().setSpeed(speed)
+            mp.setVolume(activeVolume, activeVolume)
+            val totalDurationMs = mp.duration.toLong().coerceAtLeast(1L)
+
+            mp.setOnCompletionListener {
+                mediaProgressJob?.cancel()
+                if (generation == speechGeneration.get()) {
+                    releasePlaybackAudioFocus()
+                    emitEvent(
+                        "ttsProgress",
+                        JSONObject()
+                            .put("utteranceId", utteranceId)
+                            .put("sentenceIndex", 0)
+                            .put("sentenceCount", 1)
+                            .put("charStart", 0)
+                            .put("charEnd", 0)
+                            .put("elapsedMs", totalDurationMs)
+                            .put("durationMs", totalDurationMs)
+                            .put("fraction", 1.0)
+                    )
+                    emitEvent(
+                        "ttsState",
+                        JSONObject()
+                            .put("utteranceId", utteranceId)
+                            .put("state", "completed")
+                            .put("backend", "mp3")
+                            .put("error", JSONObject.NULL)
+                    )
                 }
             }
-            androidTts?.setPitch(1.0f)
-            androidTts?.setSpeechRate(spd)
-            val utteranceId = "sc_${courseId}_${sessionId}_${sceneIdx}_${segIdx}_$requestToken"
-            activeUtteranceId = utteranceId
-            androidTts?.speak(joined.ifEmpty { text }, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            mp.setOnErrorListener { _, what, extra ->
+                mediaProgressJob?.cancel()
+                if (generation == speechGeneration.get()) {
+                    releasePlaybackAudioFocus()
+                    emitEvent(
+                        "ttsState",
+                        JSONObject()
+                            .put("utteranceId", utteranceId)
+                            .put("state", "error")
+                            .put("backend", "mp3")
+                            .put("error", "MediaPlayer error ($what/$extra)")
+                    )
+                }
+                true
+            }
+
+            synchronized(audioLock) {
+                mediaPlayer = mp
+            }
+            activeBackend = "mp3"
+            mp.start()
+            emitEvent(
+                "ttsState",
+                JSONObject()
+                    .put("utteranceId", utteranceId)
+                    .put("state", "playing")
+                    .put("backend", "mp3")
+                    .put("error", JSONObject.NULL)
+            )
+            mediaProgressJob = lifecycleScope.launch(Dispatchers.IO) {
+                while (isActive && generation == speechGeneration.get()) {
+                    val pos = synchronized(audioLock) {
+                        try {
+                            if (mediaPlayer === mp && mp.isPlaying) mp.currentPosition.toLong() else -1L
+                        } catch (_: Exception) {
+                            -1L
+                        }
+                    }
+                    if (pos >= 0L) {
+                        emitEvent(
+                            "ttsProgress",
+                            JSONObject()
+                                .put("utteranceId", utteranceId)
+                                .put("sentenceIndex", 0)
+                                .put("sentenceCount", 1)
+                                .put("charStart", 0)
+                                .put("charEnd", 0)
+                                .put("elapsedMs", pos)
+                                .put("durationMs", totalDurationMs)
+                                .put("fraction", (pos.toDouble() / totalDurationMs.toDouble()).coerceIn(0.0, 1.0))
+                        )
+                    }
+                    delay(140L)
+                }
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Offline MP3 playback failed, falling back to TTS", e)
+            false
+        }
+    }
+
+    private fun startSystemTtsPlayback(
+        tts: TextToSpeech,
+        utteranceId: String,
+        rawText: String,
+        subject: String,
+        speed: Float,
+        generation: Long
+    ) {
+        val plan = RustBridge.prepareSpeechPlan(rawText, subject)
+        val sentencesJson = plan.data?.optJSONArray("sentences") ?: JSONArray()
+        val items = ArrayList<JSONObject>()
+        for (i in 0 until sentencesJson.length()) {
+            sentencesJson.optJSONObject(i)?.let { items.add(it) }
+        }
+        if (items.isEmpty()) {
+            val clean = rawText.trim()
+            if (clean.isEmpty()) {
+                releasePlaybackAudioFocus()
+                emitEvent(
+                    "ttsState",
+                    JSONObject()
+                        .put("utteranceId", utteranceId)
+                        .put("state", "completed")
+                        .put("backend", "system")
+                        .put("error", JSONObject.NULL)
+                )
+                return
+            }
+            items.add(
+                JSONObject()
+                    .put("text", clean)
+                    .put("char_start", 0)
+                    .put("char_end", clean.length)
+                    .put("est_ms", 2000L)
+            )
+        }
+
+        val totalMs = items.sumOf { (it.optLong("est_ms", 1500L) / speed).toLong().coerceAtLeast(300L) }
+            .coerceAtLeast(1L)
+        tts.setPitch(1.0f)
+        tts.setSpeechRate(speed)
+
+        var baseMs = 0L
+        items.forEachIndexed { idx, obj ->
+            if (generation != speechGeneration.get()) return
+            val sText = obj.optString("text")
+            val est = (obj.optLong("est_ms", 1500L) / speed).toLong().coerceAtLeast(300L)
+            val internalId = "${utteranceId}_${generation}_$idx"
+            systemTtsMap[internalId] = SystemTtsMeta(
+                utteranceId = utteranceId,
+                generation = generation,
+                sentenceIndex = idx,
+                sentenceCount = items.size,
+                charStart = obj.optInt("char_start", 0),
+                charEnd = obj.optInt("char_end", sText.length),
+                estMs = est,
+                baseElapsedMs = baseMs,
+                totalDurationMs = totalMs
+            )
+            baseMs += est
+            val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val ttsParams = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, activeVolume)
+            }
+            tts.speak(sText, queueMode, ttsParams, internalId)
+        }
+    }
+
+    private fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun beginAsrCapture(requestId: String, mode: String) {
+        if (!asrReady) {
+            emitAsrState(
+                requestId = requestId,
+                state = "unavailable",
+                mode = mode,
+                rmsLevel = 0.0,
+                error = "TinyASR model is not installed in filesDir/tinyasr."
+            )
+            return
+        }
+        if (!hasRecordAudioPermission()) {
+            pendingAsrPermissionRequest = requestId to mode
+            emitAsrState(requestId, "permission_required", mode, 0.0, "Microphone permission required.")
+            runOnUiThread {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            return
+        }
+
+        stopAllSpeech(emitStopped = true)
+        stopAsrCaptureInternal(emitFinal = false)
+
+        activeAsrRequestId = requestId
+        activeAsrMode = mode
+        asrListening.set(true)
+        asrJob = lifecycleScope.launch(Dispatchers.IO) {
+            runAsrCaptureLoop(requestId, mode)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun runAsrCaptureLoop(requestId: String, mode: String) {
+        RustBridge.asrReset()
+        val minBuf = AudioRecord.getMinBufferSize(
+            ASR_SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(ASR_SAMPLE_RATE / 2)
+
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                ASR_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        } catch (e: Exception) {
+            asrListening.set(false)
+            emitAsrState(requestId, "error", mode, 0.0, "AudioRecord init failed: ${e.message}")
+            return
+        }
+
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            asrListening.set(false)
+            emitAsrState(requestId, "error", mode, 0.0, "Microphone could not be initialized.")
+            return
+        }
+
+        val frameBytes = ByteArray(3200)
+        try {
+            recorder.startRecording()
+            emitAsrState(requestId, "listening", mode, 0.0, null)
+
+            while (asrListening.get() && !webViewDestroyed.get()) {
+                val read = recorder.read(frameBytes, 0, frameBytes.size)
+                if (read <= 0) continue
+                val slice = if (read == frameBytes.size) frameBytes else frameBytes.copyOf(read)
+                val rms = computePcm16Rms(slice)
+                emitAsrState(requestId, "listening", mode, rms, null)
+
+                val res = RustBridge.asrProcessPcm(slice, ASR_SAMPLE_RATE, false)
+                if (res.ok && res.data != null) {
+                    val partial = res.data.optString("partial", "")
+                    val conf = res.data.optDouble("confidence", 0.0)
+                    if (partial.isNotEmpty()) {
+                        emitAsrTranscript(requestId, partial, "", false, conf, mode)
+                    }
+                }
+            }
+
+            emitAsrState(requestId, "processing", mode, 0.0, null)
+            val finalRes = RustBridge.asrProcessPcm(ByteArray(0), ASR_SAMPLE_RATE, true)
+            if (finalRes.ok && finalRes.data != null) {
+                val finalText = finalRes.data.optString("final_text", "")
+                val conf = finalRes.data.optDouble("confidence", 0.0)
+                emitAsrTranscript(requestId, "", finalText, true, conf, mode)
+            }
+            emitAsrState(requestId, "stopped", mode, 0.0, null)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            emitAsrState(requestId, "error", mode, 0.0, "ASR capture error: ${e.message}")
+        } finally {
+            asrListening.set(false)
+            try {
+                recorder.stop()
+            } catch (_: Exception) {}
+            try {
+                recorder.release()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopAsrCaptureInternal(emitFinal: Boolean) {
+        val wasListening = asrListening.getAndSet(false)
+        if (!emitFinal) {
+            asrJob?.cancel()
+            asrJob = null
+            if (wasListening) {
+                emitAsrState(activeAsrRequestId, "stopped", activeAsrMode, 0.0, null)
+            }
+        }
+    }
+
+    private fun computePcm16Rms(bytes: ByteArray): Double {
+        val samples = bytes.size / 2
+        if (samples <= 0) return 0.0
+        var sumSq = 0.0
+        var i = 0
+        while (i + 1 < bytes.size) {
+            val lo = bytes[i].toInt() and 0xFF
+            val hi = bytes[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
+            sumSq += sample * sample
+            i += 2
+        }
+        return (sqrt(sumSq / samples) * 3.0).coerceIn(0.0, 1.0)
+    }
+
+    private fun matchVoiceCommand(text: String): String? {
+        val norm = text.trim().lowercase(Locale.ROOT)
+        return when {
+            norm.contains("pause") || norm.contains("stop") -> "pause"
+            norm.contains("play") || norm.contains("resume") -> "play"
+            norm.contains("next") -> "next_scene"
+            norm.contains("previous") || norm.contains("back") -> "prev_scene"
+            norm.contains("repeat") || norm.contains("again") -> "repeat"
+            norm.contains("quiz") -> "open_quiz"
+            norm.contains("cram") -> "cram_mode"
+            else -> null
         }
     }
 
@@ -362,103 +1413,265 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun emitJs(script: String) {
-        runOnUiThread {
-            webView.evaluateJavascript(script, null)
-        }
+    private fun piperStatusJson(snap: PiperStatusSnapshot): JSONObject =
+        JSONObject()
+            .put("ready", snap.ready)
+            .put("modelName", snap.modelName)
+            .put("backend", voiceBackend)
+            .put("statusMessage", snap.statusMessage)
+            .put("sampleRate", snap.sampleRate)
+            .put("threads", snap.threads)
+            .put("pauseMs", snap.pauseMs)
+            .put("cacheFiles", snap.cacheFiles)
+            .put("cacheMb", snap.cacheMb)
+
+    private fun emitPiperStatus(snap: PiperStatusSnapshot) {
+        emitEvent("piperStatus", piperStatusJson(snap))
     }
 
-    private fun emitSpeechStateIfCurrent(active: Boolean, requestToken: Int) {
+    private fun emitAsrState(
+        requestId: String,
+        state: String,
+        mode: String,
+        rmsLevel: Double,
+        error: String?
+    ) {
+        emitEvent(
+            "asrState",
+            JSONObject()
+                .put("requestId", requestId)
+                .put("state", state)
+                .put("mode", mode)
+                .put("modelName", asrModelName)
+                .put("rmsLevel", rmsLevel)
+                .put("error", error ?: JSONObject.NULL)
+        )
+    }
+
+    private fun emitAsrTranscript(
+        requestId: String,
+        partial: String,
+        finalText: String,
+        isFinal: Boolean,
+        confidence: Double,
+        mode: String
+    ) {
+        val cmd = if (mode == "command") matchVoiceCommand(if (isFinal) finalText else partial) else null
+        emitEvent(
+            "asrTranscript",
+            JSONObject()
+                .put("requestId", requestId)
+                .put("partial", partial)
+                .put("finalText", finalText)
+                .put("isFinal", isFinal)
+                .put("confidence", confidence)
+                .put("matchedCommand", cmd ?: JSONObject.NULL)
+        )
+    }
+
+    private fun emitImportProgress(requestId: String, stage: String, percent: Int, message: String) {
+        emitEvent(
+            "courseImportProgress",
+            JSONObject()
+                .put("requestId", requestId)
+                .put("stage", stage)
+                .put("percent", percent.coerceIn(0, 100))
+                .put("message", message)
+        )
+    }
+
+    private fun emitToast(level: String, message: String) {
+        emitEvent(
+            "appToast",
+            JSONObject()
+                .put("level", level)
+                .put("message", message)
+        )
+    }
+
+    private fun emitEvent(eventName: String, payload: JSONObject) {
+        if (webViewDestroyed.get() || isDestroyed || isFinishing) return
+        if (!uiReady.get()) {
+            synchronized(pendingJsEventsLock) {
+                while (pendingJsEvents.size >= MAX_PENDING_JS_EVENTS) {
+                    pendingJsEvents.removeFirst()
+                }
+                pendingJsEvents.addLast(eventName to payload)
+            }
+            return
+        }
+        dispatchJsNow(eventName, payload)
+    }
+
+    private fun dispatchJsNow(eventName: String, payload: JSONObject) {
+        val script =
+            "window.TutorNative && window.TutorNative.dispatch(${JSONObject.quote(eventName)}, ${JSONObject.quote(payload.toString())});"
         runOnUiThread {
-            if (requestToken == speechRequestToken.get()) {
-                if (!active) releasePlaybackAudioFocus()
-                webView.evaluateJavascript("window.onTtsState && window.onTtsState($active);", null)
+            if (!webViewDestroyed.get() && !isDestroyed && !isFinishing) {
+                webView.evaluateJavascript(script, null)
             }
         }
     }
 
-    private fun emitUtteranceStateIfCurrent(active: Boolean, utteranceId: String?) {
-        runOnUiThread {
-            if (utteranceId == activeUtteranceId) {
-                if (!active) releasePlaybackAudioFocus()
-                webView.evaluateJavascript("window.onTtsState && window.onTtsState($active);", null)
+    private fun flushPendingEvents() {
+        val queued = ArrayList<Pair<String, JSONObject>>()
+        synchronized(pendingJsEventsLock) {
+            while (pendingJsEvents.isNotEmpty()) {
+                queued.add(pendingJsEvents.removeFirst())
             }
         }
-    }
-
-    override fun onDestroy() {
-        stopAllSpeech()
-        piper.release()
-        piper.clearCache()
-        androidTts?.shutdown()
-        bgExecutor.shutdownNow()
-        super.onDestroy()
+        queued.forEach { (name, payload) -> dispatchJsNow(name, payload) }
     }
 
     inner class AndroidTutorBridge {
+
         @JavascriptInterface
-        fun listCourses(): String {
-            val arr = JSONArray()
-            coursesDir().listFiles()?.filter { it.name.endsWith(".json") }?.sortedBy { it.name }?.forEach {
-                arr.put(it.name)
+        fun onUiReady(): String {
+            uiReady.set(true)
+            val snap = piper.snapshot()
+            val bootstrap = JSONObject()
+                .put("ok", true)
+                .put("nativeLoaded", RustBridge.isLoaded)
+                .put("nativeError", RustBridge.loadError ?: JSONObject.NULL)
+                .put("piper", piperStatusJson(snap))
+                .put(
+                    "asr",
+                    JSONObject()
+                        .put("ready", asrReady)
+                        .put("modelName", asrModelName)
+                        .put("permissionGranted", hasRecordAudioPermission())
+                )
+            runOnUiThread { flushPendingEvents() }
+            return bootstrap.toString()
+        }
+
+        @JavascriptInterface
+        fun listCoursesAsync(requestId: String) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                seedingComplete.await()
+                val res = RustBridge.listCourseCatalog(coursesDir().absolutePath)
+                emitEvent(
+                    "courseCatalog",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", res.ok)
+                        .put("courses", res.data?.optJSONArray("courses") ?: JSONArray())
+                        .put("error", res.error ?: JSONObject.NULL)
+                )
             }
-            return arr.toString()
         }
 
         @JavascriptInterface
-        fun readCourse(filename: String): String {
-            val f = File(coursesDir(), filename)
-            return if (f.exists()) f.readText() else "{}"
-        }
-
-        @JavascriptInterface
-        fun openCoursePicker() {
-            runOnUiThread {
-                pickCourseLauncher.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*"))
-            }
-        }
-
-        @JavascriptInterface
-        fun openPiperVoicePicker() {
-            runOnUiThread {
-                pickVoiceLauncher.launch(arrayOf("application/x-bzip2", "application/octet-stream", "*/*"))
-            }
-        }
-
-        @JavascriptInterface
-        fun fetchCourseFromUrl(url: String) {
-            bgExecutor.execute {
-                val res = JSONObject(RustBridge.nativeFetchCourseUrl(url))
-                if (!res.optBoolean("ok", false)) {
-                    emitJs("window.onAppToast && window.onAppToast(${JSONObject.quote(res.optString("error", "Fetch failed"))});")
-                    return@execute
+        fun loadCourseManifestAsync(requestId: String, filename: String) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val file = resolveSafeCourseFile(filename)
+                if (file == null) {
+                    emitEvent(
+                        "courseManifest",
+                        JSONObject()
+                            .put("requestId", requestId)
+                            .put("ok", false)
+                            .put("filename", filename)
+                            .put("manifest", JSONObject.NULL)
+                            .put("error", "Invalid or missing course file.")
+                    )
+                    return@launch
                 }
-                val courseObj = res.getJSONObject("course")
-                val cid = courseObj.optString("course_id", "fetched").replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                val outFile = File(coursesDir(), "$cid.course.json")
-                outFile.writeText(courseObj.toString())
-                val jsPayload = JSONObject.quote(courseObj.toString())
-                emitJs("window.onCourseLoaded && window.onCourseLoaded($jsPayload, ${JSONObject.quote(outFile.name)});")
+                val res = RustBridge.loadCourseManifest(file.absolutePath)
+                emitEvent(
+                    "courseManifest",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", res.ok)
+                        .put("filename", file.name)
+                        .put("manifest", res.data ?: JSONObject.NULL)
+                        .put("error", res.error ?: JSONObject.NULL)
+                )
             }
         }
 
         @JavascriptInterface
-        fun getPiperInfo(): String {
-            val obj = JSONObject()
-            obj.put("ready", piper.ready)
-            obj.put("model", piper.activeModelName)
-            obj.put("backend", voiceBackend)
-            return obj.toString()
+        fun loadSessionAsync(requestId: String, filename: String, sessionIndex: Int) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val file = resolveSafeCourseFile(filename)
+                if (file == null) {
+                    emitEvent(
+                        "sessionLoaded",
+                        JSONObject()
+                            .put("requestId", requestId)
+                            .put("ok", false)
+                            .put("filename", filename)
+                            .put("sessionIndex", sessionIndex)
+                            .put("session", JSONObject.NULL)
+                            .put("error", "Invalid or missing course file.")
+                    )
+                    return@launch
+                }
+                val res = RustBridge.loadSessionPayload(file.absolutePath, sessionIndex)
+                emitEvent(
+                    "sessionLoaded",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", res.ok)
+                        .put("filename", file.name)
+                        .put("sessionIndex", res.data?.optInt("session_index", sessionIndex) ?: sessionIndex)
+                        .put("session", res.data?.optJSONObject("session") ?: JSONObject.NULL)
+                        .put("error", res.error ?: JSONObject.NULL)
+                )
+            }
         }
 
         @JavascriptInterface
-        fun setVoiceBackend(mode: String) {
-            voiceBackend = if (mode == "system") "system" else "piper"
+        fun openCoursePicker(requestId: String) {
+            pendingCoursePickRequestId = requestId
+            runOnUiThread {
+                pickCourseLauncher.launch(
+                    arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")
+                )
+            }
         }
 
         @JavascriptInterface
-        fun speak(courseId: String, sessionId: String, sceneIdx: Int, segIdx: Int, text: String, speed: Float) {
-            speakScene(courseId, sessionId, sceneIdx, segIdx, text, speed)
+        fun fetchCourseFromUrl(requestId: String, url: String) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                emitImportProgress(requestId, "downloading", 25, "Downloading course via Rust\u2026")
+                val res = RustBridge.fetchCourseToDisk(url, coursesDir().absolutePath)
+                if (!res.ok || res.data == null) {
+                    emitEvent(
+                        "courseImported",
+                        JSONObject()
+                            .put("requestId", requestId)
+                            .put("ok", false)
+                            .put("filename", JSONObject.NULL)
+                            .put("summary", JSONObject.NULL)
+                            .put("error", res.error ?: "Download failed")
+                    )
+                    return@launch
+                }
+                emitImportProgress(requestId, "saving", 100, "Course downloaded")
+                emitEvent(
+                    "courseImported",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("filename", res.data.optString("filename"))
+                        .put("summary", res.data.optJSONObject("summary") ?: JSONObject.NULL)
+                        .put("error", JSONObject.NULL)
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun speak(
+            utteranceId: String,
+            courseId: String,
+            sessionId: String,
+            sceneIdx: Int,
+            segIdx: Int,
+            text: String,
+            speed: Float
+        ) {
+            speakScene(utteranceId, courseId, sessionId, sceneIdx, segIdx, text, speed)
         }
 
         @JavascriptInterface
@@ -470,11 +1683,41 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             text: String,
             speed: Float
         ) {
-            piper.prefetch(text, speed, courseSubject(courseId))
+            if (voiceBackend == "piper" && piper.ready) {
+                piper.prefetch(text, speed, courseSubject(courseId))
+            }
         }
 
         @JavascriptInterface
-        fun getPiperCacheStats(): String = piper.cacheStatsJson()
+        fun pauseSpeak() {
+            pauseActiveSpeechInternal(fromAudioFocus = false)
+        }
+
+        @JavascriptInterface
+        fun resumeSpeak() {
+            resumePausedSpeechInternal()
+        }
+
+        @JavascriptInterface
+        fun setPlaybackSpeed(speed: Float) {
+            setPlaybackSpeedInternal(speed)
+        }
+
+        @JavascriptInterface
+        fun setPlaybackVolume(volume: Float) {
+            setPlaybackVolumeInternal(volume)
+        }
+
+        @JavascriptInterface
+        fun stopSpeak() {
+            stopAllSpeech(emitStopped = true)
+        }
+
+        @JavascriptInterface
+        fun setVoiceBackend(mode: String) {
+            voiceBackend = if (mode == "system") "system" else "piper"
+            emitPiperStatus(piper.snapshot())
+        }
 
         @JavascriptInterface
         fun setPiperTuning(threads: Int, pauseMs: Long) {
@@ -482,8 +1725,50 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
-        fun stopSpeak() {
-            stopAllSpeech()
+        fun clearPiperCacheAsync(requestId: String) {
+            if (requestId.isBlank()) Log.d(TAG, "Clearing Piper cache")
+            piper.clearCacheAsync {
+                emitToast("success", "Piper audio cache cleared.")
+            }
+        }
+
+        @JavascriptInterface
+        fun openPiperVoicePicker(requestId: String) {
+            pendingVoicePickRequestId = requestId
+            runOnUiThread {
+                pickVoiceLauncher.launch(
+                    arrayOf("application/x-bzip2", "application/octet-stream", "*/*")
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun startAsrListening(requestId: String, mode: String) {
+            val normalizedMode = if (mode == "qa") "qa" else "command"
+            beginAsrCapture(requestId, normalizedMode)
+        }
+
+        @JavascriptInterface
+        fun stopAsrListening(requestId: String) {
+            activeAsrRequestId = requestId.ifEmpty { activeAsrRequestId }
+            stopAsrCaptureInternal(emitFinal = true)
+        }
+
+        @JavascriptInterface
+        fun exportProgressAsync(requestId: String, courseId: String, payloadJson: String) {
+            val safeId = courseId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifEmpty { "course" }
+            pendingProgressExport = requestId to payloadJson
+            runOnUiThread {
+                exportProgressLauncher.launch("coursera_tutor_progress_${safeId}.json")
+            }
+        }
+
+        @JavascriptInterface
+        fun importProgressAsync(requestId: String) {
+            pendingProgressImportRequestId = requestId
+            runOnUiThread {
+                importProgressLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
         }
     }
 }
