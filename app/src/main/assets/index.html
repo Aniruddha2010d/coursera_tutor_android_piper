@@ -509,6 +509,7 @@ body {
               </select>
               <button id="btnCC" class="btn active">CC</button>
               <button id="btnDraw" class="btn amber">✏</button>
+              <button id="btnFullscreen" class="btn">⛶</button>
               <button id="btnPrevSession" class="btn">←</button>
               <button id="btnNextSession" class="btn">→</button>
             </div>
@@ -640,13 +641,279 @@ body {
     // Small diagram title
     ctx.fillStyle = C.amber;
     ctx.font = 'bold 12px monospace';
-    ctx.fillText('WHITEBOARD VISUAL · ' + type.toUpperCase().replace('_', ' '), rx + 14, ry + 22);
+    ctx.fillText('WHITEBOARD VISUAL · ' + type.toUpperCase().replace(/_/g, ' '), rx + 14, ry + 22);
 
     ctx.beginPath();
     ctx.rect(rx + 4, ry + 28, rw - 8, rh - 34);
     ctx.clip();
 
-    if (type === 'tetrahedral') {
+    const label = (value, x, y, color = C.text, size = 10, align = 'left') => {
+      ctx.fillStyle = color; ctx.font = `${size}px monospace`; ctx.textAlign = align;
+      ctx.fillText(value, x, y);
+    };
+    const axis = (x1, y1, x2, y2) => {
+      ctx.strokeStyle = 'rgba(147,164,201,0.65)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    };
+
+    if (type === 'grav_force') {
+      const y = ry + 115, pulse = Math.sin(t * 1.15) * 5;
+      drawGlowCircle(ctx, rx + 105 + pulse, y, 23, C.cyan);
+      drawGlowCircle(ctx, rx + 263 - pulse, y, 29, C.amber);
+      label('m₁', rx + 105 + pulse, y + 4, C.bg, 12, 'center');
+      label('m₂', rx + 263 - pulse, y + 4, C.bg, 12, 'center');
+      drawArrow(ctx, rx + 137, y, rx + 183, y, C.emerald);
+      drawArrow(ctx, rx + 231, y + 14, rx + 184, y + 14, C.emerald);
+      label('F₁₂ = –F₂₁', cx, ry + 163, C.text, 12, 'center');
+      label('1/r²', rx + 24, ry + 207, C.amber, 12);
+      roundRect(ctx, rx + 69, ry + 193, 265, 13, 5); ctx.fillStyle = 'rgba(147,164,201,0.2)'; ctx.fill();
+      roundRect(ctx, rx + 69, ry + 193, 265 * (0.48 + 0.35 * Math.sin(t * 1.4)), 13, 5); ctx.fillStyle = C.cyan; ctx.fill();
+      label('G = 6.67×10⁻¹¹ N·m²/kg² | [M⁻¹ L³ T⁻²]', cx, ry + 244, C.text, 9.5, 'center');
+      label('Medium independent · central · conservative', cx, ry + 278, C.emerald, 9.5, 'center');
+    }
+    else if (type === 'grav_superposition') {
+      const top = ry + 90, pts = [[cx, top], [rx + 83, top + 92], [rx + 285, top + 92]];
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath(); ctx.stroke();
+      pts.forEach(([x, y], i) => drawGlowCircle(ctx, x, y, 8, [C.amber, C.cyan, C.emerald][i]));
+      drawArrow(ctx, cx, top + 15, cx, top + 66, C.violet);
+      label('√3 Gm²/a²', cx, top + 120, C.amber, 10, 'center');
+      axis(rx + 26, ry + 241, rx + 340, ry + 241);
+      drawGlowCircle(ctx, rx + 86, ry + 241, 8, C.cyan); drawGlowCircle(ctx, rx + 281, ry + 241, 12, C.coral);
+      drawGlowCircle(ctx, rx + 151, ry + 241, 5 + 2 * Math.sin(t * 4), C.amber);
+      label('M', rx + 86, ry + 261, C.text, 10, 'center'); label('4M', rx + 281, ry + 261, C.text, 10, 'center');
+      label('Null point x = d/3', cx, ry + 287, C.emerald, 10, 'center');
+      label('Rod + point mass: GMm/[a(a+L)]', cx, ry + 321, C.text, 10, 'center');
+    }
+    else if (type === 'grav_field_lines') {
+      const mx = cx, my = ry + 196;
+      for (let k = 0; k < 16; k++) {
+        const a = k * Math.PI / 8;
+        const r0 = 120, r1 = 34;
+        drawArrow(ctx, mx + r0 * Math.cos(a), my + r0 * Math.sin(a), mx + r1 * Math.cos(a), my + r1 * Math.sin(a), k % 2 ? C.cyan : C.emerald, 1.5);
+        const q = (t * 35 + k * 17) % 80;
+        drawGlowCircle(ctx, mx + (r0 - q) * Math.cos(a), my + (r0 - q) * Math.sin(a), 3, C.amber);
+      }
+      drawGlowCircle(ctx, mx, my, 28, C.coral); label('M', mx, my + 5, C.bg, 14, 'center');
+      label('E⃗ = –(GM/r²) r̂ ≡ g⃗', cx, ry + 329, C.text, 12, 'center');
+    }
+    else if (type === 'grav_ring_sheet') {
+      const ax = cx, ay = ry + 125, wobble = 0.18 + 0.04 * Math.sin(t);
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(ax, ay, 116, 28, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(ax, ay, 116, 10, 0, 0, Math.PI * 2); ctx.stroke();
+      drawArrow(ctx, ax, ay - 96, ax, ay - 16, C.amber);
+      label('x', ax + 8, ay - 48, C.text); label('R', ax + 105, ay + 2, C.text);
+      axis(rx + 34, ry + 263, rx + 337, ry + 263); axis(rx + 34, ry + 263, rx + 34, ry + 185);
+      ctx.strokeStyle = C.emerald; ctx.lineWidth = 2.2; ctx.beginPath();
+      for (let i = 0; i <= 45; i++) { const x = -2 + i * 4 / 45, y = x / Math.pow(1 + x * x, 1.5); const px = ax + x * 65, py = ry + 231 - y * 74; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); } ctx.stroke();
+      const peakX = ax + 65 / Math.sqrt(2); drawGlowCircle(ctx, peakX, ry + 199, 5 + wobble * 5, C.amber);
+      label('E(x) peak: x = R/√2', cx, ry + 286, C.amber, 9.5, 'center');
+      for (let i = 0; i < 7; i++) drawArrow(ctx, rx + 28 + i * 52, ry + 326, rx + 28 + i * 52, ry + 296, C.cyan, 1.5);
+      label('Infinite flat sheet: E = 2πGσ', cx, ry + 340, C.text, 9.5, 'center');
+    }
+    else if (type === 'grav_shell_solid') {
+      const graph = (gx, title, solid) => {
+        const gy = ry + 300, gw = 145, gh = 140, base = gy - 36, mid = gx + 72;
+        label(title, mid, ry + 53, C.amber, 9.5, 'center'); axis(gx + 10, base, gx + gw, base); axis(gx + 10, base, gx + 10, base - gh + 65);
+        ctx.strokeStyle = solid ? C.emerald : C.cyan; ctx.lineWidth = 2.4; ctx.beginPath();
+        ctx.moveTo(gx + 12, base);
+        ctx.lineTo(mid, solid ? base - 77 : base);
+        if (!solid) ctx.moveTo(mid, base - 77);
+        ctx.quadraticCurveTo(mid + 9, base - 82, mid + 17, base - 77);
+        ctx.lineTo(gx + 133, base - 16); ctx.stroke();
+        if (!solid) { ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(mid, base); ctx.lineTo(mid, base - 81); ctx.stroke(); ctx.setLineDash([]); }
+        drawGlowCircle(ctx, gx + 18 + ((t * 23) % 105), base - (solid ? 30 : 3), 4, C.amber);
+        label(solid ? 'inside: E ∝ r' : 'inside: E = 0', mid, ry + 328, C.text, 8, 'center');
+        label('outside: 1/r²', mid, ry + 341, C.muted, 8, 'center');
+      };
+      graph(rx + 13, 'Hollow Shell', false); graph(rx + 198, 'Solid Sphere', true);
+      label('r = R', cx, ry + 344, C.muted, 9, 'center');
+    }
+    else if (type === 'grav_cavity') {
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx - 16, ry + 196, 114, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgba(88,196,221,0.10)'; ctx.fill();
+      const cavX = cx + 39, cavY = ry + 197;
+      ctx.fillStyle = C.panel; ctx.beginPath(); ctx.arc(cavX, cavY, 43, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = C.coral; ctx.stroke();
+      drawGlowCircle(ctx, cx - 16, ry + 196, 5, C.amber); drawGlowCircle(ctx, cavX, cavY, 5, C.coral);
+      label('O, +ρ', cx - 28, ry + 183, C.text, 9, 'right'); label('C, –ρ', cavX + 10, cavY - 47, C.coral);
+      for (let i = 0; i < 5; i++) drawArrow(ctx, cavX - 29, cavY - 30 + i * 15, cavX + 28, cavY - 30 + i * 15, C.emerald, 1.4);
+      label('E⃗ = –(4/3)πGρ c⃗', cx, ry + 330, C.text, 11, 'center');
+    }
+    else if (type === 'grav_g_graph') {
+      const gx = rx + 42, gy = ry + 280;
+      axis(gx, gy, rx + 338, gy); axis(gx, gy, gx, ry + 79);
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2.8; ctx.beginPath(); ctx.moveTo(gx + 2, gy); ctx.lineTo(gx + 126, gy - 102);
+      for (let i = 1; i <= 26; i++) { const x = i / 26, px = gx + 126 + x * 160, py = gy - 102 + 102 * (1 - 1 / ((1 + x * 2) * (1 + x * 2))); ctx.lineTo(px, py); } ctx.stroke();
+      const phase = (t * 0.45) % 1, xd = gx + 126 * (0.34 + 0.12 * Math.sin(t)), xh = gx + 151;
+      const yTie = gy - 43 - 15 * Math.sin(t * 1.2);
+      ctx.setLineDash([5, 4]); ctx.strokeStyle = C.amber; ctx.beginPath(); ctx.moveTo(xd, yTie); ctx.lineTo(xh, yTie); ctx.stroke(); ctx.setLineDash([]);
+      drawGlowCircle(ctx, xd, yTie, 5, C.amber); drawGlowCircle(ctx, xh, yTie, 5, C.coral);
+      label('d', xd, gy + 17, C.text, 9, 'center'); label('h', xh, gy + 17, C.text, 9, 'center');
+      label('d = 2h for small h', cx, ry + 327, C.emerald, 11, 'center');
+    }
+    else if (type === 'grav_rotation') {
+      ctx.fillStyle = 'rgba(88,196,221,0.22)'; ctx.strokeStyle = C.cyan; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(cx - 28, ry + 190, 83, 58, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = C.amber; ctx.beginPath(); ctx.moveTo(cx - 28, ry + 115); ctx.lineTo(cx - 28, ry + 265); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(cx - 28, ry + 190, 83, 24, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx - 28, ry + 190, 82, 0.2, 1.2); ctx.stroke();
+      label('equator', cx - 28, ry + 219, C.text, 8, 'center');
+      drawArrow(ctx, cx + 6, ry + 191, cx + 111, ry + 191, C.coral);
+      drawArrow(ctx, cx + 6, ry + 191, cx + 66, ry + 191, C.amber);
+      label('latitude λ', cx + 72, ry + 178, C.text, 8.5); label('mω²R cos λ', cx + 87, ry + 209, C.coral, 8);
+      label('radial: mω²R cos²λ', cx, ry + 283, C.amber, 9, 'center');
+      label('Pole unchanged · ωc = 17ω₀ (84.6 min)', cx, ry + 328, C.text, 9, 'center');
+    }
+    else if (type === 'grav_potential_well') {
+      const gx = rx + 44, gy = ry + 236;
+      axis(gx, gy, rx + 337, gy); axis(gx, ry + 73, gx, ry + 321);
+      label('V = 0', rx + 330, gy - 8, C.muted, 9, 'right');
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(gx + 3, gy + 82); ctx.lineTo(gx + 102, gy + 82); ctx.lineTo(gx + 102, gy + 25); ctx.quadraticCurveTo(gx + 116, gy - 9, gx + 139, gy);
+      for (let i = 1; i <= 22; i++) { const x = i / 22, px = gx + 139 + x * 146, py = gy + 90 / ((1 + x * 3) * (1 + x * 3)); ctx.lineTo(px, py); } ctx.stroke();
+      ctx.strokeStyle = C.emerald; ctx.beginPath(); ctx.moveTo(gx + 3, gy + 126); ctx.quadraticCurveTo(gx + 75, gy + 128, gx + 102, gy + 82); ctx.quadraticCurveTo(gx + 119, gy + 14, gx + 139, gy);
+      for (let i = 1; i <= 22; i++) { const x = i / 22, px = gx + 139 + x * 146, py = gy + 90 / ((1 + x * 3) * (1 + x * 3)); ctx.lineTo(px, py); } ctx.stroke();
+      drawGlowCircle(ctx, gx + 61, gy + 82, 4, C.amber); drawGlowCircle(ctx, gx + 61, gy + 124, 4, C.coral);
+      label('Shell: flat –GM/R', rx + 54, ry + 345, C.cyan, 9); label('Solid: –1.5 GM/R center', rx + 190, ry + 345, C.emerald, 9);
+    }
+    else if (type === 'grav_energy_lift') {
+      const data = [['R', .5], ['2R', 2/3], ['3R', .75], ['∞', 1]];
+      data.forEach(([h, value], i) => {
+        const x = rx + 35 + i * 82, bh = 108 * value * (0.94 + 0.06 * Math.sin(t * 2 + i));
+        label(h, x + 24, ry + 84, C.text, 10, 'center');
+        roundRect(ctx, x, ry + 218 - bh, 48, bh, 5); ctx.fillStyle = [C.cyan, C.emerald, C.amber, C.violet][i]; ctx.fill();
+        label(`${value === 1 ? '1.0' : value.toFixed(2)} mgR`, x + 24, ry + 235, C.text, 8.5, 'center');
+      });
+      label('Lifting work', cx, ry + 62, C.amber, 11, 'center');
+      label('Launch v = k·v_e ⇒ h_max = R·k²/(1–k²)', cx, ry + 305, C.text, 9, 'center');
+    }
+    else if (type === 'grav_escape') {
+      const px = rx + 104, py = ry + 204;
+      drawGlowCircle(ctx, px, py, 38, C.cyan);
+      [0, -Math.PI / 4, -Math.PI / 6].forEach((a, i) => {
+        ctx.strokeStyle = [C.coral, C.amber, C.emerald][i]; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px, py, 100, a - 0.8, a + 0.8); ctx.stroke();
+        const ex = px + 100 * Math.cos(a + 0.65), ey = py + 100 * Math.sin(a + 0.65); drawArrow(ctx, ex - 24, ey - 24, ex, ey, [C.coral, C.amber, C.emerald][i]);
+      });
+      label('90°  ·  45°  ·  30°', px, ry + 324, C.text, 9, 'center');
+      label('ALL Angles: v_e = 11.2 km/s', rx + 175, ry + 91, C.amber, 9);
+      label('Center: √(3gR) ≈ 13.7 km/s', rx + 175, ry + 126, C.text, 8.5);
+      label('v∞ = √(v²–v_e²)  |  R_s = 2GM/c²', rx + 175, ry + 161, C.cyan, 8);
+      label('v_e = √(–2V)', rx + 175, ry + 196, C.emerald, 9);
+    }
+    else if (type === 'grav_atmosphere') {
+      const boxes = [[rx + 14, 'MOON', '2.38 km/s', C.cyan], [rx + 191, 'EARTH', '11.2 km/s', C.emerald]];
+      boxes.forEach(([x, name, speed, color], i) => {
+        roundRect(ctx, x, ry + 55, 162, 204, 10); ctx.fillStyle = 'rgba(20,30,55,0.75)'; ctx.fill(); ctx.strokeStyle = color; ctx.stroke();
+        label(name, x + 81, ry + 80, color, 11, 'center'); label(`v_e = ${speed}`, x + 81, ry + 104, C.text, 9, 'center');
+        drawGlowCircle(ctx, x + 81, ry + 207, 27, color);
+        for (let j = 0; j < 5; j++) {
+          const gx = x + 38 + j * 21, rise = (t * 38 + j * 24) % 82;
+          if (i === 0) drawArrow(ctx, gx, ry + 192 - rise, gx, ry + 165 - rise, C.amber, 1.4);
+          else drawGlowCircle(ctx, gx, ry + 166 + (rise % 34), 3, C.amber);
+        }
+        label(i === 0 ? 'Gas escapes' : 'Gas trapped', x + 81, ry + 280, color, 9, 'center');
+      });
+      label('v_rms = √(3RT/M)', cx, ry + 329, C.text, 11, 'center');
+    }
+    else if (type === 'grav_satellite_energy') {
+      const px = rx + 104, py = ry + 183;
+      ctx.strokeStyle = C.cyan; ctx.beginPath(); ctx.arc(px, py, 67, 0, Math.PI * 2); ctx.stroke(); drawGlowCircle(ctx, px, py, 25, C.amber);
+      const sa = t * 1.2, sx = px + 67 * Math.cos(sa), sy = py + 67 * Math.sin(sa);
+      drawGlowCircle(ctx, sx, sy, 8, C.text); drawArrow(ctx, sx, sy, sx - 4 * Math.sin(sa), sy + 43 * Math.cos(sa), C.emerald);
+      label('v_o = √(GM/r)', px, ry + 290, C.text, 9, 'center');
+      const axisY = ry + 222; axis(rx + 207, axisY, rx + 350, axisY);
+      [['K (+1)', 1, C.emerald], ['U (–2)', -2, C.cyan], ['E (–1)', -1, C.coral]].forEach(([txt, val, col], i) => {
+        const x = rx + 220 + i * 42, h = Math.abs(val) * 28;
+        ctx.fillStyle = col; ctx.fillRect(x, val > 0 ? axisY - h : axisY, 25, h);
+        label(txt, x + 12, ry + 300, col, 7.5, 'center');
+      });
+      label('Virial: 2K + U = 0', rx + 284, ry + 111, C.amber, 9, 'center');
+      label('+41.4% v_o to escape', rx + 284, ry + 337, C.text, 8.5, 'center');
+    }
+    else if (type === 'grav_drag_hohmann') {
+      const ox = cx - 8, oy = ry + 188;
+      ctx.strokeStyle = C.cyan; ctx.beginPath(); ctx.arc(ox, oy, 48, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = C.emerald; ctx.beginPath(); ctx.arc(ox, oy, 111, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([5, 4]); ctx.strokeStyle = C.amber; ctx.beginPath(); ctx.ellipse(ox, oy, 80, 48, 0, Math.PI, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      drawGlowCircle(ctx, ox, oy, 23, C.cyan);
+      const a = t * 0.8, sx = ox + 80 * Math.cos(a), sy = oy - 48 * Math.sin(a); drawGlowCircle(ctx, sx, sy, 6, C.amber);
+      label('r₁', ox + 32, oy - 6, C.text); label('r₂', ox + 96, oy - 6, C.text);
+      label('Burn 1 (Δv₁)', rx + 15, ry + 78, C.amber, 8); label('Burn 2 (Δv₂)', rx + 257, ry + 78, C.emerald, 8);
+      label('Drag paradox: E↓ ⇒ r↓ ⇒ v_o↑', cx, ry + 312, C.text, 9, 'center');
+      label('Crash t = T/(4√2)', cx, ry + 337, C.coral, 10, 'center');
+    }
+    else if (type === 'grav_geostationary') {
+      const ex = cx - 2, ey = ry + 208;
+      drawGlowCircle(ctx, ex, ey, 32, C.cyan);
+      ctx.strokeStyle = C.emerald; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(ex, ey, 145, 57, 0, 0, Math.PI * 2); ctx.stroke();
+      for (let i = 0; i < 3; i++) { const a = t * 0.34 + i * 2 * Math.PI / 3; drawGlowCircle(ctx, ex + 145 * Math.cos(a), ey + 57 * Math.sin(a), 7, C.amber); }
+      ctx.strokeStyle = C.coral; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.ellipse(ex, ey, 48, 128, 0, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      const p = t * 1.6; drawGlowCircle(ctx, ex + 48 * Math.cos(p), ey + 128 * Math.sin(p), 5, C.coral);
+      label('Clarke Belt: h ≈ 35,800 km, T = 24 hr', cx, ry + 82, C.emerald, 9, 'center');
+      label('Polar N–S: 500–800 km, T ≈ 100 min', cx, ry + 337, C.text, 8.5, 'center');
+    }
+    else if (type === 'grav_weightless') {
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.strokeRect(rx + 65, ry + 92, 238, 158);
+      const bob = Math.sin(t * 1.7) * 5;
+      drawGlowCircle(ctx, cx - 26, ry + 174 + bob, 11, C.amber);
+      ctx.strokeStyle = C.text; ctx.beginPath(); ctx.moveTo(cx - 26, ry + 185 + bob); ctx.lineTo(cx - 26, ry + 217 + bob); ctx.stroke();
+      drawGlowCircle(ctx, cx + 64, ry + 155 + Math.sin(t * 1.2) * 4, 7, C.cyan);
+      label('water drop', cx + 64, ry + 143, C.cyan, 8, 'center');
+      drawArrow(ctx, cx + 90, ry + 132, cx + 90, ry + 195, C.coral);
+      label('Cabin in orbit', cx, ry + 78, C.text, 10, 'center');
+      label('a_c = g(r)', cx + 100, ry + 168, C.coral, 9);
+      label('m g(r) – N = m a_c ⇒ N = 0', cx, ry + 287, C.amber, 10, 'center');
+      label('Pendulum stops · spring-mass works', cx, ry + 328, C.text, 9, 'center');
+    }
+    else if (type === 'grav_tunnel_shm') {
+      const ex = rx + 171, ey = ry + 207;
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(ex, ey, 107, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(ex - 107, ey); ctx.lineTo(ex + 107, ey); ctx.stroke();
+      ctx.strokeStyle = C.emerald; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(ex - 77, ey + 55); ctx.lineTo(ex + 77, ey + 55); ctx.stroke();
+      drawGlowCircle(ctx, ex - 95 * Math.cos(t * 1.6), ey, 6, C.amber);
+      drawGlowCircle(ctx, ex + 68 * Math.cos(t * 1.6), ey + 55, 6, C.emerald);
+      label('Diametrical tunnel', cx, ry + 75, C.amber, 9, 'center');
+      label('Chord tunnel', cx, ry + 322, C.emerald, 9, 'center');
+      label('Both: cos(ωt) · T = 2π√(R/g) ≈ 84.6 min', cx, ry + 341, C.text, 8, 'center');
+    }
+    else if (type === 'grav_kepler_ellipse') {
+      const ox = cx - 25, oy = ry + 192, a = 132, b = 76;
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(ox, oy, a, b, 0, 0, Math.PI * 2); ctx.stroke();
+      const focus = ox - 54; drawGlowCircle(ctx, focus, oy, 12, C.amber);
+      const mean = t * 0.48, ecc = 0.65, E = mean + ecc * Math.sin(mean);
+      const px = ox + a * Math.cos(E), py = oy + b * Math.sin(E); drawGlowCircle(ctx, px, py, 8, C.text);
+      drawArrow(ctx, px, py, px - 14 * Math.sin(E), py + 12 * Math.cos(E), C.emerald, 1.5);
+      ctx.fillStyle = 'rgba(244,185,66,0.18)'; ctx.beginPath(); ctx.moveTo(focus, oy); ctx.lineTo(ox - a, oy); ctx.arc(ox, oy, a, Math.PI, Math.PI * 1.45); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(88,196,221,0.14)'; ctx.beginPath(); ctx.moveTo(focus, oy); ctx.lineTo(ox + a, oy); ctx.arc(ox, oy, a, 0, Math.PI * 0.45); ctx.closePath(); ctx.fill();
+      label('Sun · perihelion', focus - 4, oy + 27, C.amber, 8, 'center'); label('aphelion', ox + a, oy + 27, C.cyan, 8, 'center');
+      label('Faster at perihelion · E = M + 0.65 sin M', cx, ry + 294, C.text, 8.5, 'center');
+      label('dA/dt = L/(2m)', cx, ry + 309, C.text, 8.5, 'center');
+      label('T² ∝ a³ · v² = GM(2/r – 1/a)', cx, ry + 328, C.emerald, 9, 'center');
+    }
+    else if (type === 'grav_binary_stars') {
+      const mx = cx, my = ry + 182, sep = 85, r1 = 58, r2 = 29, a = t * 0.65;
+      ctx.strokeStyle = C.cyan; ctx.beginPath(); ctx.arc(mx, my, r1, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = C.emerald; ctx.beginPath(); ctx.arc(mx, my, r2, 0, Math.PI * 2); ctx.stroke();
+      const x1 = mx + r1 * Math.cos(a), y1 = my + r1 * Math.sin(a);
+      const x2 = mx - r2 * Math.cos(a), y2 = my - r2 * Math.sin(a);
+      drawGlowCircle(ctx, x1, y1, 17, C.cyan); drawGlowCircle(ctx, x2, y2, 24, C.amber);
+      drawGlowCircle(ctx, mx, my, 4, C.coral); label('COM', mx + 6, my - 7, C.text, 8);
+      label('M', x1, y1 + 4, C.bg, 10, 'center'); label('2M', x2, y2 + 4, C.bg, 10, 'center');
+      label('r₁ = 2 r₂ · opposite about COM', cx, ry + 282, C.text, 9, 'center');
+      label('Same ω & T = 2π√[d³/G(m₁+m₂)]', cx, ry + 311, C.emerald, 8.5, 'center');
+      label('r₁/r₂ = v₁/v₂ = K₁/K₂ = m₂/m₁', cx, ry + 337, C.amber, 8, 'center');
+    }
+    else if (type === 'grav_tides') {
+      const ex = rx + 157, ey = ry + 199;
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(ex, ey, 129 + 7 * Math.sin(t * 2), 80, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgba(88,196,221,0.13)'; ctx.beginPath(); ctx.ellipse(ex, ey, 89, 65, 0, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = C.emerald; ctx.stroke();
+      drawGlowCircle(ctx, ex + 153, ey - 5, 17, C.amber); label('Moon', ex + 152, ey + 24, C.text, 8, 'center');
+      drawGlowCircle(ctx, ex, ey, 31, C.cyan);
+      drawArrow(ctx, ex - 68, ey, ex - 116, ey, C.coral); drawArrow(ctx, ex + 68, ey, ex + 116, ey, C.coral);
+      label('Near', ex - 103, ey - 13, C.text, 8); label('Far', ex + 82, ey - 13, C.text, 8);
+      label('ΔF = (2GMm Δr)/r³ ∝ M/r³', cx, ry + 308, C.text, 9, 'center');
+      label('Core P_c = 3GM²/(8πR⁴)', cx, ry + 337, C.amber, 10, 'center');
+    }
+    else if (type === 'tetrahedral') {
       // Rotating 3D tetrahedron + catenation mini bars
       const a = t * 0.8;
       const pts3 = [
@@ -1200,7 +1467,7 @@ body {
       });
     }
     else {
-      // boss_arena
+      // Neutral course radar
       const ang = t * 0.9;
       for (let k = 0; k < 6; k++) {
         const a = ang + k * Math.PI / 3;
@@ -1210,17 +1477,15 @@ body {
       ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5;
       ctx.beginPath(); ctx.arc(cx, cy - 10, 48, 0, Math.PI * 2); ctx.stroke();
       ctx.textAlign = 'center';
-      ctx.fillStyle = C.amber; ctx.font = 'bold 20px monospace'; ctx.fillText('UNIT 4', cx, cy - 14);
-      ctx.fillStyle = C.emerald; ctx.font = 'bold 13px sans-serif'; ctx.fillText('100% READY', cx, cy + 10);
-      ctx.fillStyle = C.text; ctx.font = 'bold 12px monospace';
-      ctx.fillText('WBCHSE · WBJEE · JEE MAIN/ADV', cx, ry + 305);
+      ctx.fillStyle = C.amber; ctx.font = 'bold 20px monospace'; ctx.fillText(session.id || 'COURSE', cx, cy - 14);
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 13px sans-serif'; ctx.fillText('HOUR ' + (session.hour || 1), cx, cy + 10);
     }
 
     ctx.restore();
   }
 
   window.WhiteboardEngine = {
-    render(canvas, session, sceneIdx, sceneProgress, animTime) {
+    render(canvas, session, sceneIdx, sceneProgress, animTime, activeBullet = -2, activeStage = 0) {
       if (!canvas || !session) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
@@ -1276,7 +1541,7 @@ body {
 
       // Chhaya page badge right
       ctx.fillStyle = C.muted; ctx.font = '12px monospace'; ctx.textAlign = 'right';
-      ctx.fillText(`Chhaya XI ${session.pages}  |  Scene ${sceneIdx + 1}/4`, 934, 32);
+      ctx.fillText(`${session.pages || ''}  |  Scene ${sceneIdx + 1}/${(session.scenes || []).length}`, 934, 32);
 
       // Scene Heading
       ctx.fillStyle = C.text; ctx.font = 'bold 21px sans-serif'; ctx.textAlign = 'left';
@@ -1288,8 +1553,9 @@ body {
 
       // Formula Ribbon
       roundRect(ctx, 24, 122, 518, 44, 9);
-      ctx.fillStyle = 'rgba(126,224,129,0.1)'; ctx.fill();
-      ctx.strokeStyle = 'rgba(126,224,129,0.4)'; ctx.lineWidth = 1.2; ctx.stroke();
+      const formulaActive = activeBullet === -1;
+      ctx.fillStyle = formulaActive ? 'rgba(126,224,129,0.22)' : 'rgba(126,224,129,0.1)'; ctx.fill();
+      ctx.strokeStyle = formulaActive ? C.emerald : 'rgba(126,224,129,0.4)'; ctx.lineWidth = formulaActive ? 2.2 : 1.2; ctx.stroke();
       ctx.fillStyle = C.emerald; ctx.font = 'bold 12.5px monospace';
       wrapText(ctx, session.formula, 36, 141, 494, 16);
 
@@ -1298,10 +1564,18 @@ body {
       const bullets = scene.bullets || [];
       bullets.forEach((b, i) => {
         const threshold = i * 0.16;
-        const alpha = Math.max(0.18, Math.min(1, (sceneProgress - threshold + 0.25) * 4));
+        const alpha = activeBullet === i ? 1 : activeBullet >= 0 ? (i < activeBullet ? 0.88 : 0.24) : activeBullet === -1 ? 0.24 : Math.max(0.18, Math.min(1, (sceneProgress - threshold + 0.25) * 4));
         ctx.save();
         ctx.globalAlpha = alpha;
+        if (activeBullet === i) {
+          const lines = Math.max(1, Math.ceil(ctx.measureText(b).width / 470));
+          roundRect(ctx, 26, by - 19, 512, Math.max(40, lines * 21 + 13), 9);
+          ctx.fillStyle = 'rgba(88,196,221,0.16)'; ctx.fill();
+          ctx.strokeStyle = C.cyan; ctx.lineWidth = 1.6; ctx.stroke();
+          ctx.shadowColor = C.cyan; ctx.shadowBlur = 12;
+        }
         drawGlowCircle(ctx, 34, by - 4, 4.5, i === bullets.length - 1 ? C.amber : C.cyan);
+        if (activeBullet === i) drawGlowCircle(ctx, 34, by - 4, 4.5, C.amber);
         ctx.fillStyle = C.text;
         ctx.font = '14.5px sans-serif';
         by = wrapText(ctx, b, 48, by, 490, 21) + 10;
@@ -1310,9 +1584,10 @@ body {
 
       // Exam Trap Callout Box at bottom left
       roundRect(ctx, 24, 390, 518, 52, 9);
-      ctx.fillStyle = 'rgba(255,107,107,0.11)'; ctx.fill();
-      ctx.strokeStyle = 'rgba(255,107,107,0.48)'; ctx.lineWidth = 1.3; ctx.stroke();
-      ctx.fillStyle = '#ffd0d0'; ctx.font = '12px sans-serif';
+      const trapActive = activeBullet === 99;
+      ctx.fillStyle = trapActive ? 'rgba(255,107,107,0.26)' : 'rgba(255,107,107,0.11)'; ctx.fill();
+      ctx.strokeStyle = trapActive ? C.coral : 'rgba(255,107,107,0.48)'; ctx.lineWidth = trapActive ? 2.4 : 1.3; ctx.stroke();
+      ctx.fillStyle = trapActive ? '#ffffff' : '#ffd0d0'; ctx.font = trapActive ? 'bold 12px sans-serif' : '12px sans-serif';
       wrapText(ctx, '⚡ ' + session.trap, 36, 408, 496, 16);
 
       // Right Panel Animated Visual
@@ -1334,13 +1609,13 @@ body {
 (function() {
   const BRIDGE = window.AndroidTutor || null;
   const SCENE_VIRTUAL_SEC = 225;
-  const VIRTUAL_RATE_1X = 6.0;
-
   let COURSE = null;
   let DATA = [];
   let state = {
     courseId: 'default',
     sessionIdx: 0,
+    sceneIdx: 0,
+    segIdx: 0,
     virtualTime: 0,
     playing: false,
     speed: 1.0,
@@ -1356,9 +1631,17 @@ body {
   };
 
   let isSpeaking = false;
+  let speakGen = 0;
+  let activeSpeakGen = 0;
+  let awaitingSegmentEnd = false;
+  let sawSpeechStart = false;
+  let segStartMs = 0;
+  let segEstMs = 0;
+  let segAdvanceTimer = null;
+  let activeBullet = -2;
+  let activeStage = 0;
   let lastFrame = performance.now();
   let animTime = 0;
-  let lastSpokenScene = -1;
 
   const $ = id => document.getElementById(id);
   const boardCanvas = $('boardCanvas');
@@ -1403,26 +1686,168 @@ body {
   function currentSceneIdx() {
     const s = currentSession();
     const maxI = s ? Math.max(0, s.scenes.length - 1) : 0;
-    return Math.min(maxI, Math.floor(state.virtualTime / SCENE_VIRTUAL_SEC));
+    return Math.min(maxI, state.sceneIdx);
+  }
+
+  function getSceneSegments(sc) {
+    if (Array.isArray(sc.segments) && sc.segments.length) return sc.segments;
+    const sentences = (sc.narration || '').match(/[^.!?]+[.!?]?/g) || [];
+    const bullets = sc.bullets || [];
+    return sentences.map((text, i) => ({
+      bullet: i === 0 || !bullets.length ? -1 : Math.min(i - 1, bullets.length - 1),
+      stage: i,
+      text: text.trim()
+    })).filter(seg => seg.text);
+  }
+
+  function setPlaybackPosition(sceneIdx, segIdx = 0) {
+    const s = currentSession();
+    if (!s || !s.scenes.length) return;
+    state.sceneIdx = Math.max(0, Math.min(s.scenes.length - 1, sceneIdx));
+    const segs = getSceneSegments(s.scenes[state.sceneIdx]);
+    state.segIdx = Math.max(0, Math.min(Math.max(0, segs.length - 1), segIdx));
+    state.virtualTime = state.sceneIdx * SCENE_VIRTUAL_SEC +
+      (state.segIdx / Math.max(1, segs.length)) * SCENE_VIRTUAL_SEC;
   }
 
   function stopSpeech() {
     isSpeaking = false;
+    speakGen++;
+    activeSpeakGen = speakGen;
+    awaitingSegmentEnd = false;
+    sawSpeechStart = false;
+    if (segAdvanceTimer) clearTimeout(segAdvanceTimer);
+    segAdvanceTimer = null;
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     if (BRIDGE) { try { BRIDGE.stopSpeak(); } catch (e) {} }
   }
 
-  function speakCurrentScene() {
-    stopSpeech();
-    if (!state.voiceOn || !state.playing) return;
+  function segmentDurationMs(text) {
+    const words = (text.match(/\S+/g) || []).length;
+    return Math.max(2.2, words / (2.55 * state.speed)) * 1000;
+  }
+
+  function updateVirtualSegmentProgress(now = performance.now()) {
+    const s = currentSession();
+    const sc = s && s.scenes[state.sceneIdx];
+    if (!sc) return;
+    const segs = getSceneSegments(sc);
+    const slice = SCENE_VIRTUAL_SEC / Math.max(1, segs.length);
+    const elapsed = segStartMs ? Math.max(0, now - segStartMs) : 0;
+    const fraction = Math.min(1, elapsed / Math.max(1, segEstMs));
+    state.virtualTime = state.sceneIdx * SCENE_VIRTUAL_SEC + (state.segIdx + fraction) * slice;
+  }
+
+  function advanceSegment(gen) {
+    if (gen !== speakGen || !state.playing) return;
+    const s = currentSession();
+    const sc = s && s.scenes[state.sceneIdx];
+    if (!sc) return;
+    const segs = getSceneSegments(sc);
+    if (state.segIdx + 1 < segs.length) {
+      state.segIdx++;
+      playCurrentSegment();
+      return;
+    }
+
+    const finishedScene = state.sceneIdx;
+    if (sc.quizIdx !== null && sc.quizIdx !== undefined) {
+      const nextScene = Math.min(s.scenes.length - 1, finishedScene + 1);
+      setPlaybackPosition(nextScene, 0);
+      state.playing = false;
+      $('btnPlay').textContent = '▶ Play';
+      openInVideoQuiz(sc.quizIdx);
+      return;
+    }
+    if (finishedScene + 1 < s.scenes.length) {
+      setPlaybackPosition(finishedScene + 1, 0);
+      playCurrentSegment();
+      return;
+    }
+    state.virtualTime = Math.min(900, (state.sessionIdx + 1) * 900);
+    state.playing = false;
+    $('btnPlay').textContent = '↻ Replay';
+    state.completed[s.id] = true;
+    saveProgress();
+    renderSidebar($('searchBox').value);
+  }
+
+  function scheduleSegmentAdvance(gen, delay = 280) {
+    if (gen !== speakGen || awaitingSegmentEnd) return;
+    awaitingSegmentEnd = true;
+    segAdvanceTimer = setTimeout(() => {
+      segAdvanceTimer = null;
+      awaitingSegmentEnd = false;
+      advanceSegment(gen);
+    }, delay);
+  }
+
+  function playCurrentSegment() {
+    if (!state.playing) return;
     const s = currentSession();
     if (!s) return;
-    const si = currentSceneIdx();
-    const sc = s.scenes[si];
-    if (!sc || !sc.narration) return;
-    if (BRIDGE) {
-      isSpeaking = true;
-      BRIDGE.speak(s.id, si, sc.narration, state.speed);
+    const sc = s.scenes[state.sceneIdx];
+    const segs = sc && getSceneSegments(sc);
+    const seg = segs && segs[state.segIdx];
+    if (!seg || !seg.text) return;
+    const gen = ++speakGen;
+    activeSpeakGen = gen;
+    awaitingSegmentEnd = false;
+    sawSpeechStart = false;
+    if (segAdvanceTimer) clearTimeout(segAdvanceTimer);
+    segAdvanceTimer = null;
+    activeBullet = Number.isInteger(seg.bullet) ? seg.bullet : -2;
+    activeStage = Number.isInteger(seg.stage) ? seg.stage : 0;
+    segEstMs = segmentDurationMs(seg.text);
+    segStartMs = state.voiceOn ? 0 : performance.now();
+    updateCaptionAndChips();
+    if (!state.voiceOn) {
+      segAdvanceTimer = setTimeout(() => {
+        segAdvanceTimer = null;
+        advanceSegment(gen);
+      }, segEstMs);
+      return;
     }
+    isSpeaking = true;
+    const watchdog = Math.max(12000, segEstMs + 8000);
+    segAdvanceTimer = setTimeout(() => {
+      if (gen !== speakGen || sawSpeechStart) return;
+      isSpeaking = false;
+      scheduleSegmentAdvance(gen, 0);
+    }, watchdog);
+    if (BRIDGE) {
+      try {
+        BRIDGE.speak(s.id, state.sceneIdx, seg.text, state.speed);
+      } catch (e) {
+        isSpeaking = false;
+        scheduleSegmentAdvance(gen, 0);
+      }
+    } else if ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) {
+      const utterance = new SpeechSynthesisUtterance(seg.text);
+      utterance.rate = state.speed;
+      utterance.onstart = () => {
+        if (gen !== speakGen) return;
+        sawSpeechStart = true;
+        isSpeaking = true;
+        segStartMs = performance.now();
+      };
+      utterance.onend = () => {
+        if (gen === speakGen && sawSpeechStart) scheduleSegmentAdvance(gen);
+      };
+      utterance.onerror = () => {
+        if (gen === speakGen && sawSpeechStart) scheduleSegmentAdvance(gen);
+      };
+      window.speechSynthesis.speak(utterance);
+    } else {
+      scheduleSegmentAdvance(gen, segEstMs);
+    }
+  }
+
+  function speakCurrentScene() {
+    const s = currentSession();
+    if (!s) return;
+    stopSpeech();
+    playCurrentSegment();
   }
 
   function applyCoursePack(pack, labelName) {
@@ -1431,6 +1856,8 @@ body {
     state.courseId = pack.course_id || 'course';
     loadProgress(state.courseId);
     if (state.sessionIdx >= DATA.length) state.sessionIdx = 0;
+    state.sceneIdx = 0;
+    state.segIdx = 0;
     $('courseTitleTop').textContent = pack.title || 'Coursera Tutor';
     $('courseSubTop').textContent = pack.subtitle || (DATA.length + ' sessions · Piper AI Voice');
     refreshCourseSwitcher();
@@ -1442,6 +1869,7 @@ body {
     const sel = $('courseSwitcher');
     if (!sel || !BRIDGE) return;
     try {
+      const selected = sel.value;
       const files = JSON.parse(BRIDGE.listCourses() || '[]');
       sel.innerHTML = '';
       files.forEach(fn => {
@@ -1450,6 +1878,7 @@ body {
         opt.textContent = fn.replace('.course.json', '');
         sel.appendChild(opt);
       });
+      if (files.includes(selected)) sel.value = selected;
     } catch (e) {}
   }
 
@@ -1461,7 +1890,7 @@ body {
       if (box) {
         box.innerHTML = `
           <div><strong>Piper Neural Voice:</strong> ${info.model || 'Loading...'} ${info.ready ? '✅ Ready (Offline CPU)' : '⏳ Initializing...'}</div>
-          <div><strong>Rust Speech Pipeline:</strong> Chemistry formula normalizer + low-latency sentence streaming ✅</div>
+          <div><strong>Rust Speech Pipeline:</strong> Physics and chemistry normalizer + low-latency sentence streaming ✅</div>
           <div><strong>Active Engine:</strong> ${info.backend === 'system' ? 'Android System TTS' : 'Piper VITS Neural AI (Human Voice)'}</div>`;
       }
     } catch (e) {}
@@ -1510,10 +1939,11 @@ body {
   function loadSession(idx, autoPlay = false) {
     if (!DATA.length) return;
     state.sessionIdx = Math.max(0, Math.min(DATA.length - 1, idx));
+    state.sceneIdx = 0;
+    state.segIdx = 0;
     state.virtualTime = 0;
     state.playing = autoPlay;
     state.quizTriggered = {};
-    lastSpokenScene = -1;
     stopSpeech();
     $('quizOverlay').classList.remove('open');
     dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
@@ -1534,8 +1964,7 @@ body {
       chip.className = 'scene-chip' + (i === 0 ? ' active' : '');
       chip.innerHTML = `<div class="sc-top"><span>${sc.stamp} · ${sc.label}</span>${sc.quizIdx !== null ? '<span>★ Quiz</span>' : ''}</div><div class="sc-name">${sc.heading}</div>`;
       chip.onclick = () => {
-        state.virtualTime = i * SCENE_VIRTUAL_SEC + 1;
-        lastSpokenScene = -1;
+        setPlaybackPosition(i, 0);
         updateCaptionAndChips();
         if (state.playing) speakCurrentScene();
       };
@@ -1634,7 +2063,9 @@ body {
     if (!s) return;
     const si = currentSceneIdx();
     const sc = s.scenes[si];
-    $('captionBar').textContent = sc ? sc.narration : '';
+    const segments = sc ? getSceneSegments(sc) : [];
+    const seg = segments[state.segIdx];
+    $('captionBar').textContent = seg ? seg.text : '';
     $('captionBar').classList.toggle('hidden', !state.captionsOn);
     $('timeReadout').textContent = `${fmtTime(state.virtualTime)} / 15:00`;
     $('timelineFill').style.width = ((state.virtualTime / 900) * 100) + '%';
@@ -1665,7 +2096,20 @@ body {
   window.addEventListener('pointerup', () => { drawingNow = false; });
 
   // Callbacks from Kotlin
-  window.onTtsState = active => { isSpeaking = !!active; };
+  window.onTtsState = active => {
+    const gen = activeSpeakGen;
+    if (gen !== speakGen) return;
+    if (active) {
+      sawSpeechStart = true;
+      isSpeaking = true;
+      segStartMs = performance.now();
+      if (segAdvanceTimer) clearTimeout(segAdvanceTimer);
+      segAdvanceTimer = null;
+    } else if (sawSpeechStart) {
+      isSpeaking = false;
+      scheduleSegmentAdvance(gen);
+    }
+  };
   window.onAppToast = showToast;
   window.onPiperStatus = (msg, ready, modelName) => {
     const el = $('piperLiveLine');
@@ -1682,31 +2126,13 @@ body {
     lastFrame = now;
     animTime += dt;
     if (state.playing && DATA.length) {
-      const prevSi = currentSceneIdx();
-      let nextT = state.virtualTime + dt * VIRTUAL_RATE_1X * state.speed;
-      const sceneEnd = (prevSi + 1) * SCENE_VIRTUAL_SEC;
-      if (state.voiceOn && isSpeaking && nextT >= sceneEnd - 1) nextT = Math.max(state.virtualTime, sceneEnd - 1);
-      state.virtualTime = nextT;
-      if (state.virtualTime >= 700 && !state.quizTriggered['q0']) {
-        state.quizTriggered['q0'] = true;
-        openInVideoQuiz(0);
-      }
-      if (state.virtualTime >= 900) {
-        state.virtualTime = 900; state.playing = false;
-        $('btnPlay').textContent = '↻ Replay';
-        state.completed[currentSession().id] = true;
-        saveProgress(); renderSidebar($('searchBox').value);
-      }
-      const newSi = currentSceneIdx();
-      if (state.playing && (newSi !== prevSi || lastSpokenScene !== newSi)) {
-        lastSpokenScene = newSi; speakCurrentScene();
-      }
+      updateVirtualSegmentProgress(now);
       updateCaptionAndChips();
     }
     if (DATA.length) {
       const si = currentSceneIdx();
       const prog = (state.virtualTime - si * SCENE_VIRTUAL_SEC) / SCENE_VIRTUAL_SEC;
-      window.WhiteboardEngine.render(boardCanvas, currentSession(), si, prog, animTime);
+      window.WhiteboardEngine.render(boardCanvas, currentSession(), si, prog, animTime, activeBullet, activeStage);
     }
     requestAnimationFrame(tick);
   }
@@ -1715,31 +2141,34 @@ body {
   $('btnToggleSidebar').onclick = () => $('layout').classList.toggle('sidebar-hidden');
   $('searchBox').oninput = e => renderSidebar(e.target.value);
   $('btnPlay').onclick = () => {
-    if (state.virtualTime >= 899) { state.virtualTime = 0; state.quizTriggered = {}; }
+    if (state.virtualTime >= 899) { setPlaybackPosition(0, 0); state.quizTriggered = {}; }
     state.playing = !state.playing;
     $('btnPlay').textContent = state.playing ? '⏸ Pause' : '▶ Play';
     if (state.playing) speakCurrentScene(); else stopSpeech();
   };
   $('btnPrevScene').onclick = () => {
-    state.virtualTime = Math.max(0, currentSceneIdx() - 1) * SCENE_VIRTUAL_SEC + 1;
-    lastSpokenScene = -1; updateCaptionAndChips(); if (state.playing) speakCurrentScene();
+    setPlaybackPosition(Math.max(0, currentSceneIdx() - 1), 0);
+    updateCaptionAndChips(); if (state.playing) speakCurrentScene();
   };
   $('btnNextScene').onclick = () => {
     const maxI = currentSession() ? currentSession().scenes.length - 1 : 0;
-    state.virtualTime = Math.min(maxI, currentSceneIdx() + 1) * SCENE_VIRTUAL_SEC + 1;
-    lastSpokenScene = -1; updateCaptionAndChips(); if (state.playing) speakCurrentScene();
+    setPlaybackPosition(Math.min(maxI, currentSceneIdx() + 1), 0);
+    updateCaptionAndChips(); if (state.playing) speakCurrentScene();
   };
   $('btnPrevSession').onclick = () => loadSession(state.sessionIdx - 1, false);
   $('btnNextSession').onclick = () => loadSession(state.sessionIdx + 1, false);
   $('speedSelect').onchange = e => {
     state.speed = parseFloat(e.target.value) || 1.0;
-    if (state.playing && state.voiceOn) speakCurrentScene();
+    if (state.playing) speakCurrentScene();
   };
   $('btnVoice').onclick = () => {
     state.voiceOn = !state.voiceOn;
     $('btnVoice').classList.toggle('active', state.voiceOn);
     $('btnVoice').textContent = state.voiceOn ? '🔊 Piper: ON' : '🔇 Piper: OFF';
-    if (state.voiceOn && state.playing) speakCurrentScene(); else stopSpeech();
+    if (state.playing) {
+      if (state.voiceOn) speakCurrentScene();
+      else { stopSpeech(); playCurrentSegment(); }
+    } else stopSpeech();
   };
   $('voiceEngineSelect').onchange = e => {
     state.voiceBackend = e.target.value || 'piper';
@@ -1748,7 +2177,7 @@ body {
     if (state.voiceOn && state.playing) speakCurrentScene();
   };
   $('btnTestPiper').onclick = () => {
-    if (BRIDGE) BRIDGE.speak('TEST', 0, 'Hello! I am your offline Piper neural tutor voice. Let us study organic chemistry together.', state.speed);
+    if (BRIDGE) BRIDGE.speak('TEST', 0, 'Hello! I am your offline Piper neural tutor voice. Let us study gravitation together.', state.speed);
   };
   $('btnImportVoice').onclick = () => { if (BRIDGE) BRIDGE.openPiperVoicePicker(); };
   $('btnCC').onclick = () => { state.captionsOn = !state.captionsOn; $('btnCC').classList.toggle('active', state.captionsOn); updateCaptionAndChips(); };
@@ -1759,6 +2188,14 @@ body {
     $('drawToolbar').classList.toggle('visible', state.drawMode);
     if (state.drawMode) resizeDraw();
   };
+  $('btnFullscreen').onclick = () => {
+    const shell = $('playerShell');
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } else if (shell.requestFullscreen) shell.requestFullscreen();
+    else if (shell.webkitRequestFullscreen) shell.webkitRequestFullscreen();
+  };
   $('btnClearDraw').onclick = () => dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
   document.querySelectorAll('.swatch').forEach(sw => {
     sw.onclick = () => {
@@ -1768,8 +2205,13 @@ body {
   });
   $('timelineWrap').onclick = e => {
     const r = $('timelineTrack').getBoundingClientRect();
-    state.virtualTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 900;
-    lastSpokenScene = -1; updateCaptionAndChips(); if (state.playing) speakCurrentScene();
+    const target = Math.max(0, Math.min(0.999999, (e.clientX - r.left) / r.width)) * 900;
+    const s = currentSession();
+    const sceneIdx = Math.min(s.scenes.length - 1, Math.floor(target / SCENE_VIRTUAL_SEC));
+    const segs = getSceneSegments(s.scenes[sceneIdx]);
+    const sceneFraction = (target - sceneIdx * SCENE_VIRTUAL_SEC) / SCENE_VIRTUAL_SEC;
+    setPlaybackPosition(sceneIdx, Math.min(segs.length - 1, Math.floor(sceneFraction * segs.length)));
+    updateCaptionAndChips(); if (state.playing) speakCurrentScene();
   };
   $('quizPin').onclick = e => { e.stopPropagation(); openInVideoQuiz(0); };
   $('btnModalResume').onclick = () => { $('quizOverlay').classList.remove('open'); state.playing = true; $('btnPlay').textContent = '⏸ Pause'; speakCurrentScene(); };
@@ -1805,7 +2247,10 @@ body {
     refreshPiperUi();
     const list = JSON.parse(BRIDGE.listCourses() || '[]');
     if (list.length) {
-      applyCoursePack(JSON.parse(BRIDGE.readCourse(list[0])), '');
+      const selected = list.find(fn => fn.includes('gravitation')) || list[0];
+      $('courseSwitcher').value = selected;
+      applyCoursePack(JSON.parse(BRIDGE.readCourse(selected)), '');
+      $('courseSwitcher').value = selected;
     }
   }
   requestAnimationFrame(tick);

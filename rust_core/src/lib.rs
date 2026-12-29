@@ -75,6 +75,53 @@ fn normalize_for_piper(raw: &str) -> String {
         ("sp²", "s p 2"),
         ("sp3", "s p 3"),
         ("sp2", "s p 2"),
+        ("W_grav", "gravitational work"),
+        ("kg/m³", "kilograms per cubic meter"),
+        ("g/cm³", "grams per cubic centimeter"),
+        ("g/mol", "grams per mole"),
+        ("v_rms", "root mean square speed"),
+        ("v_max", "maximum speed"),
+        ("v_min", "minimum speed"),
+        ("v_rel", "relative speed"),
+        ("g_eff", "effective gravity"),
+        ("W_ext", "external work"),
+        ("M_enc", "enclosed mass"),
+        ("M_mol", "molar mass"),
+        ("r_min", "minimum distance"),
+        ("r_max", "maximum distance"),
+        ("m/s²", "meters per second squared"),
+        ("km/s", "kilometers per second"),
+        ("N/kg", "newtons per kilogram"),
+        ("J/kg", "joules per kilogram"),
+        ("v_e", "escape velocity"),
+        ("v_o", "orbital velocity"),
+        ("g_h", "gravity at altitude h"),
+        ("g_d", "gravity at depth d"),
+        ("R_s", "Schwarzschild radius"),
+        ("R_e", "Earth's radius"),
+        ("M_e", "Earth's mass"),
+        ("P_c", "central pressure"),
+        ("⁻¹¹", " to the minus 11"),
+        ("⁻³", " to the minus 3"),
+        ("⁻²", " to the minus 2"),
+        ("⁻¹", " to the minus 1"),
+        ("⁴", " to the fourth"),
+        ("²", " squared"),
+        ("³", " cubed"),
+        ("ω", " omega "),
+        ("λ", " lambda "),
+        ("ρ", " rho "),
+        ("θ", " theta "),
+        ("φ", " phi "),
+        ("τ", " torque "),
+        ("μ", " mu "),
+        ("∞", " infinity "),
+        ("√", " square root of "),
+        ("∝", " is proportional to "),
+        ("∮", " closed surface integral of "),
+        ("∫", " integral of "),
+        ("∂", " partial "),
+        ("∇", " gradient of "),
         ("pKa", "p K a"),
         ("pKb", "p K b"),
         ("SN1", "S N 1"),
@@ -240,6 +287,30 @@ pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeFetchCourseUrl(
         Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
     };
     to_jstring(&env, &out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_for_piper;
+
+    #[test]
+    fn normalizes_physics_units_before_superscript_symbols() {
+        let clean = normalize_for_piper("m/s², kg/m³, 10⁻¹¹");
+        assert!(clean.contains("meters per second squared"));
+        assert!(clean.contains("kilograms per cubic meter"));
+        assert!(clean.contains("10 to the minus 11"));
+        assert!(!clean.contains("cubic meter cubed"));
+    }
+
+    #[test]
+    fn expands_physics_subscripts_and_symbols() {
+        let clean = normalize_for_piper("v_rms, M_enc, R_e, τ, ∇");
+        assert!(clean.contains("root mean square speed"));
+        assert!(clean.contains("enclosed mass"));
+        assert!(clean.contains("Earth's radius"));
+        assert!(clean.contains("torque"));
+        assert!(clean.contains("gradient of"));
+    }
 }
 
 /// Extracts a sherpa-onnx Piper voice archive (e.g. vits-piper-en_US-lessac-medium.tar.bz2)

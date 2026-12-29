@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class PiperEngine(
     private val context: Context,
     private val onStatus: (String) -> Unit,
-    private val onSpeakingChanged: (Boolean) -> Unit
+    private val onSpeakingChanged: (Boolean, Int) -> Unit
 ) {
     private val initExecutor = Executors.newSingleThreadExecutor()
     private val speakExecutor = Executors.newSingleThreadExecutor()
@@ -155,7 +155,7 @@ class PiperEngine(
             )
 
             activeTrack = track
-            onSpeakingChanged(true)
+            if (myToken == speechToken.get()) onSpeakingChanged(true, myToken)
 
             try {
                 track.play()
@@ -192,7 +192,7 @@ class PiperEngine(
                 try { track.release() } catch (_: Exception) {}
                 if (activeTrack === track) activeTrack = null
                 if (myToken == speechToken.get()) {
-                    onSpeakingChanged(false)
+                    onSpeakingChanged(false, myToken)
                 }
             }
         }
@@ -202,8 +202,9 @@ class PiperEngine(
         speechToken.incrementAndGet()
         stopRequested.set(true)
         stopAudioTrackOnly()
-        onSpeakingChanged(false)
     }
+
+    fun isSpeechTokenCurrent(token: Int): Boolean = token == speechToken.get()
 
     private fun stopAudioTrackOnly() {
         val t = activeTrack

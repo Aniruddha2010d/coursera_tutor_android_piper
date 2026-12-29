@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -21,6 +22,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
@@ -30,6 +32,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var androidTtsReady = false
     private var voiceBackend: String = "piper" // "piper" (default) or "system"
     private var mediaPlayer: MediaPlayer? = null
+    @Volatile private var activeUtteranceId: String? = null
+    private val speechRequestToken = AtomicInteger(0)
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
 
@@ -53,8 +57,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             onStatus = { msg ->
                 emitJs("window.onPiperStatus && window.onPiperStatus(${JSONObject.quote(msg)}, ${piper.ready}, ${JSONObject.quote(piper.activeModelName)});")
             },
-            onSpeakingChanged = { active ->
-                emitJs("window.onTtsState && window.onTtsState($active);")
+            onSpeakingChanged = { active, token ->
+                runOnUiThread {
+                    if (piper.isSpeechTokenCurrent(token)) {
+                        webView.evaluateJavascript("window.onTtsState && window.onTtsState($active);", null)
+                    }
+                }
             }
         )
         piper.initAsync()
@@ -85,14 +93,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             androidTtsReady = true
             androidTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
-                    emitJs("window.onTtsState && window.onTtsState(true);")
+                    emitUtteranceStateIfCurrent(true, utteranceId)
                 }
                 override fun onDone(utteranceId: String?) {
-                    emitJs("window.onTtsState && window.onTtsState(false);")
+                    emitUtteranceStateIfCurrent(false, utteranceId)
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    emitJs("window.onTtsState && window.onTtsState(false);")
+                    emitUtteranceStateIfCurrent(false, utteranceId)
                 }
             })
         }
@@ -103,15 +111,21 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun seedBundledCourses() {
         try {
-            assets.list("courses")?.forEach { name ->
-                val dst = File(coursesDir(), name)
-                if (!dst.exists()) {
-                    assets.open("courses/$name").use { inp ->
-                        FileOutputStream(dst).use { out -> inp.copyTo(out) }
-                    }
+            val prefs = getSharedPreferences("course_seed", MODE_PRIVATE)
+            val version = packageManager.getPackageInfo(packageName, 0).versionCode
+            if (version <= prefs.getInt("seeded_version", 0)) return
+            val bundled = assets.list("courses").orEmpty().filter { it.endsWith(".course.json") }
+            val targetDir = coursesDir()
+            bundled.forEach { name ->
+                val dst = File(targetDir, name)
+                assets.open("courses/$name").use { inp ->
+                    FileOutputStream(dst).use { out -> inp.copyTo(out) }
                 }
             }
-        } catch (_: Exception) {}
+            prefs.edit().putInt("seeded_version", version).putStringSet("seeded_files", bundled.toSet()).apply()
+        } catch (e: Exception) {
+            Log.e("CourseraTutor", "Could not seed bundled courses", e)
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String {
@@ -177,6 +191,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun stopAllSpeech() {
+        speechRequestToken.incrementAndGet()
+        activeUtteranceId = null
         piper.stop()
         try {
             mediaPlayer?.stop()
@@ -184,11 +200,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             mediaPlayer = null
         } catch (_: Exception) {}
         try { androidTts?.stop() } catch (_: Exception) {}
-        emitJs("window.onTtsState && window.onTtsState(false);")
     }
 
     private fun speakScene(sessionId: String, sceneIdx: Int, text: String, speed: Float) {
         stopAllSpeech()
+        val requestToken = speechRequestToken.incrementAndGet()
         val spd = speed.coerceIn(0.75f, 2.0f)
 
         // Priority 1: Pre-rendered offline MP3 in filesDir/audio/ if present
@@ -199,10 +215,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 mp.setDataSource(mp3.absolutePath)
                 mp.prepare()
                 mp.playbackParams = PlaybackParams().setSpeed(spd)
-                mp.setOnCompletionListener { emitJs("window.onTtsState && window.onTtsState(false);") }
+                mp.setOnCompletionListener {
+                    emitSpeechStateIfCurrent(false, requestToken)
+                }
                 mp.start()
                 mediaPlayer = mp
-                emitJs("window.onTtsState && window.onTtsState(true);")
+                emitSpeechStateIfCurrent(true, requestToken)
                 return
             } catch (_: Exception) {}
         }
@@ -224,13 +242,31 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
             androidTts?.setPitch(1.0f)
             androidTts?.setSpeechRate(spd)
-            androidTts?.speak(joined.ifEmpty { text }, TextToSpeech.QUEUE_FLUSH, null, "sc_${sessionId}_${sceneIdx}")
+            val utteranceId = "sc_${sessionId}_${sceneIdx}_$requestToken"
+            activeUtteranceId = utteranceId
+            androidTts?.speak(joined.ifEmpty { text }, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         }
     }
 
     private fun emitJs(script: String) {
         runOnUiThread {
             webView.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun emitSpeechStateIfCurrent(active: Boolean, requestToken: Int) {
+        runOnUiThread {
+            if (requestToken == speechRequestToken.get()) {
+                webView.evaluateJavascript("window.onTtsState && window.onTtsState($active);", null)
+            }
+        }
+    }
+
+    private fun emitUtteranceStateIfCurrent(active: Boolean, utteranceId: String?) {
+        runOnUiThread {
+            if (utteranceId == activeUtteranceId) {
+                webView.evaluateJavascript("window.onTtsState && window.onTtsState($active);", null)
+            }
         }
     }
 
