@@ -39,6 +39,14 @@ jobs:
           gunzip -f /tmp/silero_vad.onnx.gz
           mv /tmp/silero_vad.onnx app/src/main/assets/models/silero_vad.onnx
 
+      - name: Download sherpa-onnx Android AAR
+        run: |
+          mkdir -p app/libs
+          curl --fail --location --retry 3 \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.21/sherpa-onnx-1.12.21.aar \
+            --output app/libs/sherpa-onnx-1.12.21.aar
+          echo "aaf81ccfe4d019e493e0bcf4b579f01115af092aa61800b79a6d09a9fcd10dff  app/libs/sherpa-onnx-1.12.21.aar" | sha256sum --check
+
       - name: Compile Rust Core + TinyASR for Android ARM64
         working-directory: rust_core
         run: |
