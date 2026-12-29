@@ -1,0 +1,1886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Coursera Tutor · Android Rust + TinyASR</title>
+  <style>
+
+:root {
+  --bg: #080c17;
+  --panel: #0f1629;
+  --panel-2: #151e36;
+  --border: #233052;
+  --text: #e8eefc;
+  --muted: #93a4c9;
+  --cyan: #58c4dd;
+  --emerald: #7ee081;
+  --coral: #ff6b6b;
+  --amber: #f4b942;
+  --violet: #b794f4;
+  --shadow: 0 12px 32px rgba(0,0,0,0.45);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+  overflow-x: hidden;
+}
+
+/* Header */
+.topbar {
+  height: 58px;
+  background: #0b1121;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  gap: 12px;
+}
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand-badge {
+  background: linear-gradient(135deg, var(--cyan), var(--violet));
+  color: #060a14;
+  font-weight: 800;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+.brand-title {
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.brand-sub { color: var(--muted); font-size: 12px; display: block; font-weight: 400; }
+
+.top-actions { display: flex; align-items: center; gap: 10px; }
+.progress-pill {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--panel-2); border: 1px solid var(--border);
+  padding: 5px 10px; border-radius: 20px; font-size: 12px; color: var(--cyan);
+}
+.progress-mini { width: 70px; height: 6px; background: #1e2a4a; border-radius: 99px; overflow: hidden; }
+.progress-mini-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); width: 0%; transition: width 0.3s; }
+
+.btn {
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 12px; font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: all 0.15s; display: inline-flex; align-items: center; gap: 6px;
+}
+.btn:hover { border-color: var(--cyan); color: var(--cyan); }
+.btn.primary { background: var(--cyan); color: #060a14; border-color: var(--cyan); }
+.btn.primary:hover { filter: brightness(1.08); color: #060a14; }
+.btn.amber { background: rgba(244,185,66,0.16); color: var(--amber); border-color: rgba(244,185,66,0.45); }
+.btn.active { background: rgba(88,196,221,0.18); border-color: var(--cyan); color: var(--cyan); }
+
+/* Layout */
+.layout {
+  display: grid;
+  grid-template-columns: 330px 1fr;
+  min-height: calc(100vh - 58px);
+}
+.layout.sidebar-hidden { grid-template-columns: 0px 1fr; }
+.layout.sidebar-hidden .sidebar { transform: translateX(-100%); pointer-events: none; opacity: 0; }
+
+/* Sidebar */
+.sidebar {
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  height: calc(100vh - 58px);
+  position: sticky;
+  top: 58px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 0.2s, opacity 0.2s;
+}
+.sidebar-head { padding: 12px; border-bottom: 1px solid var(--border); }
+.search-input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.search-input:focus { border-color: var(--cyan); }
+
+.curriculum { flex: 1; overflow-y: auto; padding: 8px; }
+.hour-group { margin-bottom: 8px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: rgba(8,12,23,0.45); }
+.hour-header {
+  padding: 9px 11px;
+  background: var(--panel-2);
+  cursor: pointer;
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 12.5px; font-weight: 700; color: var(--amber);
+}
+.hour-header span.h-meta { color: var(--muted); font-weight: 500; font-size: 11px; }
+.session-list { display: flex; flex-direction: column; }
+.hour-group.collapsed .session-list { display: none; }
+
+.session-item {
+  padding: 9px 11px;
+  border-top: 1px solid rgba(35,48,82,0.55);
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  gap: 8px;
+  align-items: start;
+  transition: background 0.15s;
+}
+.session-item:hover { background: rgba(88,196,221,0.08); }
+.session-item.active { background: rgba(88,196,221,0.16); border-left: 3px solid var(--cyan); }
+.s-check {
+  width: 17px; height: 17px; border-radius: 50%;
+  border: 1.5px solid var(--muted);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; margin-top: 2px; color: transparent;
+}
+.session-item.done .s-check { background: var(--emerald); border-color: var(--emerald); color: #06100a; font-weight: 800; }
+.s-title { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.3; }
+.s-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.s-dur { font-size: 11px; color: var(--cyan); font-family: monospace; }
+
+/* Main Stage */
+.main { padding: 18px 22px 48px; max-width: 1180px; width: 100%; margin: 0 auto; }
+
+.session-meta-bar {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 10px; margin-bottom: 12px;
+}
+.crumb { font-size: 12px; color: var(--cyan); font-weight: 600; letter-spacing: 0.3px; }
+.session-h1 { font-size: 21px; font-weight: 800; margin-top: 2px; }
+.meta-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill {
+  font-size: 11.5px; padding: 4px 9px; border-radius: 99px;
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+}
+.pill.cyan { color: var(--cyan); border-color: rgba(88,196,221,0.35); }
+.pill.amber { color: var(--amber); border-color: rgba(244,185,66,0.35); }
+
+/* Video Player Container */
+.player-shell {
+  background: #050811;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.stage-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #090e1c;
+  overflow: hidden;
+  user-select: none;
+}
+#boardCanvas, #drawCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#drawCanvas { pointer-events: none; z-index: 6; }
+#drawCanvas.drawing { pointer-events: auto; cursor: crosshair; }
+
+/* Captions */
+.caption-bar {
+  position: absolute;
+  left: 5%; right: 5%; bottom: 14px;
+  background: rgba(6,10,20,0.84);
+  border: 1px solid rgba(88,196,221,0.28);
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13.5px;
+  color: #f3f7ff;
+  text-align: center;
+  z-index: 8;
+  backdrop-filter: blur(4px);
+}
+.caption-bar.hidden { display: none; }
+
+/* Scratchpad Floating Bar */
+.draw-toolbar {
+  position: absolute; top: 10px; right: 10px; z-index: 12;
+  background: rgba(11,17,33,0.92);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 8px;
+  display: none;
+  align-items: center; gap: 6px;
+}
+.draw-toolbar.visible { display: flex; }
+.swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.swatch.selected { border-color: #fff; transform: scale(1.15); }
+
+/* In-Video Coursera Quiz Modal Overlay */
+.quiz-overlay {
+  position: absolute; inset: 0; z-index: 15;
+  background: rgba(6,10,20,0.92);
+  backdrop-filter: blur(5px);
+  display: none;
+  align-items: center; justify-content: center;
+  padding: 20px;
+}
+.quiz-overlay.open { display: flex; }
+.quiz-modal {
+  background: var(--panel);
+  border: 1px solid var(--amber);
+  border-radius: 14px;
+  max-width: 640px; width: 100%;
+  padding: 20px 22px;
+  box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+  max-height: 92%; overflow-y: auto;
+}
+.quiz-modal-tag {
+  font-size: 11px; font-weight: 800; color: var(--amber);
+  letter-spacing: 0.8px; text-transform: uppercase; margin-bottom: 6px;
+}
+.quiz-modal h3 { font-size: 16px; margin-bottom: 12px; }
+.opt-btn {
+  display: block; width: 100%; text-align: left;
+  background: var(--panel-2); border: 1px solid var(--border);
+  color: var(--text); padding: 10px 12px; border-radius: 8px;
+  margin-bottom: 8px; cursor: pointer; font-size: 13.5px; transition: all 0.15s;
+}
+.opt-btn:hover:not(:disabled) { border-color: var(--cyan); background: rgba(88,196,221,0.1); }
+.opt-btn.correct { background: rgba(126,224,129,0.18); border-color: var(--emerald); color: var(--emerald); font-weight: 700; }
+.opt-btn.wrong { background: rgba(255,107,107,0.18); border-color: var(--coral); color: var(--coral); }
+.quiz-feedback {
+  margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+  background: rgba(88,196,221,0.1); border-left: 3px solid var(--cyan);
+  font-size: 13px; display: none;
+}
+.quiz-feedback.show { display: block; }
+
+/* Timeline & Controls */
+.controls {
+  padding: 12px 14px 14px;
+  background: #0b1121;
+  border-top: 1px solid var(--border);
+}
+.timeline-wrap { position: relative; height: 26px; display: flex; align-items: center; cursor: pointer; margin-bottom: 8px; }
+.timeline-track { width: 100%; height: 7px; background: #1d2846; border-radius: 99px; position: relative; overflow: visible; }
+.timeline-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); border-radius: 99px; width: 0%; pointer-events: none; }
+.chapter-tick { position: absolute; top: -2px; width: 2px; height: 11px; background: rgba(255,255,255,0.45); pointer-events: none; }
+.quiz-pin {
+  position: absolute; top: -5px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--amber); border: 2px solid #0b1121;
+  transform: translateX(-50%); cursor: pointer; z-index: 4;
+  box-shadow: 0 0 8px rgba(244,185,66,0.75);
+}
+.ctrl-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ctrl-left, .ctrl-right { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.time-readout { font-family: monospace; font-size: 12.5px; color: var(--cyan); margin: 0 4px; }
+
+/* Scene Pills */
+.scene-strip {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+  margin-top: 12px;
+}
+.scene-chip {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 10px; padding: 8px 10px; cursor: pointer; text-align: left;
+  transition: all 0.15s;
+}
+.scene-chip:hover { border-color: var(--cyan); }
+.scene-chip.active { border-color: var(--cyan); background: rgba(88,196,221,0.12); }
+.scene-chip .sc-top { display: flex; justify-content: space-between; font-size: 11px; color: var(--amber); font-weight: 700; }
+.scene-chip .sc-name { font-size: 12.5px; color: var(--text); font-weight: 600; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Coursera Tabs */
+.tabs { display: flex; gap: 6px; margin-top: 20px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.tab-btn {
+  background: transparent; border: none; color: var(--muted);
+  padding: 10px 15px; font-size: 13.5px; font-weight: 700; cursor: pointer;
+  border-bottom: 2.5px solid transparent;
+}
+.tab-btn.active { color: var(--cyan); border-bottom-color: var(--cyan); }
+
+.tab-panel { display: none; padding-top: 16px; }
+.tab-panel.active { display: block; }
+
+.card {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 12px; padding: 16px 18px; margin-bottom: 14px;
+}
+.card h3 { font-size: 15px; color: var(--cyan); margin-bottom: 8px; }
+.formula-box {
+  background: #080d1a; border: 1px solid rgba(88,196,221,0.35);
+  border-radius: 8px; padding: 10px 14px; font-family: monospace;
+  font-size: 13.5px; color: var(--emerald); margin-bottom: 10px;
+}
+.trap-box {
+  background: rgba(255,107,107,0.09); border-left: 3.5px solid var(--coral);
+  border-radius: 8px; padding: 10px 14px; font-size: 13.5px; color: #ffd4d4;
+}
+.notes-list { padding-left: 18px; }
+.notes-list li { margin-bottom: 7px; font-size: 14px; color: var(--text); }
+
+.q-card {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 12px; padding: 16px; margin-bottom: 12px;
+}
+.q-num { font-size: 11.5px; font-weight: 800; color: var(--amber); margin-bottom: 5px; }
+.q-text { font-size: 14.5px; font-weight: 600; margin-bottom: 10px; }
+
+@media (max-width: 920px) {
+  .layout { grid-template-columns: 1fr; }
+  .sidebar {
+    position: fixed; left: 0; top: 58px; bottom: 0; width: 86%; max-width: 340px;
+    z-index: 35; box-shadow: 12px 0 36px rgba(0,0,0,0.7);
+  }
+  .layout.sidebar-hidden .sidebar { transform: translateX(-105%); }
+  .scene-strip { grid-template-columns: repeat(2, 1fr); }
+  .main { padding: 12px; }
+  .brand-sub { display: none; }
+}
+
+
+
+.voice-select {
+  max-width: 155px;
+  padding: 6px 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+@media (max-width: 640px) {
+  .voice-select { max-width: 122px; font-size: 11.5px; padding: 5px 6px; }
+}
+
+/* Android & Mobile Enhancements */
+#drawCanvas.drawing { touch-action: none; }
+.player-shell:fullscreen, .player-shell:-webkit-full-screen {
+  background: #050811;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  border-radius: 0;
+  border: none;
+}
+.player-shell:fullscreen .stage-wrap, .player-shell:-webkit-full-screen .stage-wrap {
+  flex: 1;
+  aspect-ratio: auto;
+  max-height: calc(100vh - 108px);
+}
+@media (max-width: 640px) {
+  .topbar { padding: 0 10px; gap: 8px; }
+  .brand-title { font-size: 13.5px; }
+  .brand-badge { font-size: 10.5px; padding: 3px 6px; }
+  .progress-mini { display: none; }
+  .session-h1 { font-size: 17px; }
+  .caption-bar { font-size: 11px; padding: 5px 8px; bottom: 6px; left: 3%; right: 3%; }
+  .btn { padding: 6px 9px; font-size: 12px; }
+  .quiz-modal { padding: 14px; }
+  .quiz-modal h3 { font-size: 14.5px; }
+  .opt-btn { font-size: 12.5px; padding: 8px 10px; }
+}
+
+  
+.toast-bar {
+  position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+  background: rgba(15, 22, 41, 0.96); border: 1px solid var(--cyan); color: var(--text);
+  padding: 8px 14px; border-radius: 99px; font-size: 12.5px; z-index: 99; display: none;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.55); max-width: 92vw; text-align: center;
+}
+.pack-box { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.pack-row { display: flex; gap: 6px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <button id="btnToggleSidebar" class="btn">☰</button>
+      <span class="brand-badge">RUST · ARM64</span>
+      <div style="min-width:0">
+        <div id="courseTitleTop" class="brand-title">Coursera Tutor</div>
+        <span id="courseSubTop" class="brand-sub">Offline Whiteboard + TinyASR</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="btnLoadCourse" class="btn primary">📂 Load Pack</button>
+      <div class="progress-pill">
+        <span id="progText">0/40</span>
+        <div class="progress-mini"><div id="progFill" class="progress-mini-fill"></div></div>
+      </div>
+    </div>
+  </header>
+
+  <div id="layout" class="layout">
+    <aside class="sidebar">
+      <div class="pack-box">
+        <select id="courseSwitcher" class="search-input"></select>
+        <div class="pack-row">
+          <input id="urlInput" class="search-input" type="url" placeholder="https://.../chapter.course.json" />
+          <button id="btnFetchUrl" class="btn">Fetch</button>
+        </div>
+        <input id="searchBox" class="search-input" type="search" placeholder="Search lessons or §..." />
+      </div>
+      <div id="curriculum" class="curriculum"></div>
+    </aside>
+
+    <main class="main">
+      <div class="session-meta-bar">
+        <div>
+          <div id="crumb" class="crumb">LOADING</div>
+          <h1 id="sessionTitle" class="session-h1">Loading Course Pack...</h1>
+        </div>
+        <div class="meta-badges">
+          <span id="badgeSec" class="pill cyan">§4.1</span>
+          <span id="badgePages" class="pill amber">p.327</span>
+          <button id="btnMarkDone" class="btn">Mark Done</button>
+        </div>
+      </div>
+
+      <section id="playerShell" class="player-shell">
+        <div class="stage-wrap">
+          <canvas id="boardCanvas"></canvas>
+          <canvas id="drawCanvas"></canvas>
+          <div id="drawToolbar" class="draw-toolbar">
+            <div class="swatch selected" data-color="#f4b942" style="background:#f4b942"></div>
+            <div class="swatch" data-color="#58c4dd" style="background:#58c4dd"></div>
+            <div class="swatch" data-color="#7ee081" style="background:#7ee081"></div>
+            <div class="swatch" data-color="#ff6b6b" style="background:#ff6b6b"></div>
+            <button id="btnClearDraw" class="btn" style="padding:3px 7px;font-size:11px;">Clear</button>
+          </div>
+          <div id="captionBar" class="caption-bar"></div>
+          <div id="quizOverlay" class="quiz-overlay">
+            <div class="quiz-modal">
+              <div class="quiz-modal-tag">★ Coursera In-Video Checkpoint (Say "Option A/B/C/D" or Tap)</div>
+              <h3 id="modalQText">Question</h3>
+              <div id="modalOpts"></div>
+              <div id="modalFeedback" class="quiz-feedback"></div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+                <button id="btnModalClose" class="btn">Stay Paused</button>
+                <button id="btnModalResume" class="btn primary">Continue ▶</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="controls">
+          <div id="timelineWrap" class="timeline-wrap">
+            <div id="timelineTrack" class="timeline-track">
+              <div id="timelineFill" class="timeline-fill"></div>
+              <div class="chapter-tick" style="left:25%"></div>
+              <div class="chapter-tick" style="left:50%"></div>
+              <div class="chapter-tick" style="left:75%"></div>
+              <div id="quizPin" class="quiz-pin" style="left:78%"></div>
+            </div>
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-left">
+              <button id="btnPlay" class="btn primary">▶ Play</button>
+              <button id="btnPrevScene" class="btn">⏮</button>
+              <button id="btnNextScene" class="btn">⏭</button>
+              <span id="timeReadout" class="time-readout">00:00 / 15:00</span>
+            </div>
+            <div class="ctrl-right">
+              <select id="speedSelect" class="btn" style="padding:5px 7px;">
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1.0x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2.0x</option>
+              </select>
+              <button id="btnVoice" class="btn">🔇 Voice: OFF</button>
+              <select id="voiceSelect" class="btn voice-select"><option value="">🎙 Android Normal Voice</option></select>
+              <button id="btnMic" class="btn amber">🎙 Mic</button>
+              <button id="btnCC" class="btn active">CC</button>
+              <button id="btnDraw" class="btn amber">✏</button>
+              <button id="btnPrevSession" class="btn">←</button>
+              <button id="btnNextSession" class="btn">→</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div id="sceneStrip" class="scene-strip"></div>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tabNotes">Notes &amp; Dictation</button>
+        <button class="tab-btn" data-tab="tabQuiz">Exercises (3 Qs)</button>
+        <button class="tab-btn" data-tab="tabAi">TinyASR AI &amp; Models</button>
+      </div>
+
+      <div id="tabNotes" class="tab-panel active"></div>
+      <div id="tabQuiz" class="tab-panel"></div>
+      <div id="tabAi" class="tab-panel">
+        <div class="card">
+          <h3>Rust ARM64 TinyASR Engine (en-ru-uk.tzf.gz)</h3>
+          <div id="asrInfoBox" style="font-size:13.5px;line-height:1.7;margin-bottom:10px;"></div>
+          <div id="asrLiveLine" style="font-size:12.5px;color:var(--amber);margin-bottom:10px;"></div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button id="btnImportModel" class="btn primary">🧠 Import en-ru-uk.tzf.gz</button>
+          </div>
+          <p style="font-size:12.5px;color:var(--muted);margin-top:10px;">
+            Spoken commands when Mic is LIVE: <strong>"play"</strong>, <strong>"pause"</strong>, <strong>"next"</strong>, <strong>"previous"</strong>, <strong>"chalk"</strong>, <strong>"option A/B/C/D"</strong>. Any other sentence is saved into your session notes offline!
+          </p>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div id="toastBar" class="toast-bar"></div>
+<script>
+// 3Blue1Brown / PlayChemistry Inspired Offline Canvas Whiteboard Engine
+(function() {
+  const C = {
+    bg: '#090e1c',
+    grid: 'rgba(88,196,221,0.06)',
+    cyan: '#58c4dd',
+    emerald: '#7ee081',
+    coral: '#ff6b6b',
+    amber: '#f4b942',
+    violet: '#b794f4',
+    text: '#eef4ff',
+    muted: '#93a4c9',
+    panel: 'rgba(17,25,46,0.88)'
+  };
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function wrapText(ctx, text, x, y, maxW, lineH) {
+    const words = String(text || '').split(' ');
+    let line = '', cy = y;
+    for (let i = 0; i < words.length; i++) {
+      const test = line ? line + ' ' + words[i] : words[i];
+      if (ctx.measureText(test).width > maxW && line) {
+        ctx.fillText(line, x, cy);
+        line = words[i];
+        cy += lineH;
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, x, cy);
+    return cy + lineH;
+  }
+
+  function drawGlowCircle(ctx, x, y, r, color) {
+    ctx.save();
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawArrow(ctx, x1, y1, x2, y2, color, lw = 2.4) {
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    ctx.save();
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = lw;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - 10 * Math.cos(ang - 0.42), y2 - 10 * Math.sin(ang - 0.42));
+    ctx.lineTo(x2 - 10 * Math.cos(ang + 0.42), y2 - 10 * Math.sin(ang + 0.42));
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCurvedElectronArrow(ctx, x1, y1, cx, cy, x2, y2, t, color) {
+    ctx.save();
+    ctx.strokeStyle = color; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo(cx, cy, x2, y2); ctx.stroke();
+    // Moving electron dot along quadratic bezier
+    const u = (t * 0.55) % 1;
+    const px = (1 - u)*(1 - u)*x1 + 2*(1 - u)*u*cx + u*u*x2;
+    const py = (1 - u)*(1 - u)*y1 + 2*(1 - u)*u*cy + u*u*y2;
+    drawGlowCircle(ctx, px, py, 4.2, C.amber);
+    ctx.restore();
+  }
+
+  // Dedicated Right-Panel Chemistry Visualizers (x: 560..940, y: 95..450 in 960x540 space)
+  function drawDiagram(ctx, type, t, sceneIdx, session) {
+    const rx = 565, ry = 95, rw = 368, rh = 345;
+    const cx = rx + rw / 2, cy = ry + rh / 2;
+
+    // Frame box
+    ctx.save();
+    roundRect(ctx, rx, ry, rw, rh, 14);
+    ctx.fillStyle = C.panel;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(88,196,221,0.32)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Small diagram title
+    ctx.fillStyle = C.amber;
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('WHITEBOARD VISUAL · ' + type.toUpperCase().replace('_', ' '), rx + 14, ry + 22);
+
+    ctx.beginPath();
+    ctx.rect(rx + 4, ry + 28, rw - 8, rh - 34);
+    ctx.clip();
+
+    if (type === 'tetrahedral') {
+      // Rotating 3D tetrahedron + catenation mini bars
+      const a = t * 0.8;
+      const pts3 = [
+        [0, -1, 0],
+        [0.94, 0.33, 0],
+        [-0.47, 0.33, 0.81],
+        [-0.47, 0.33, -0.81]
+      ];
+      const proj = pts3.map(([x, y, z]) => {
+        const xr = x * Math.cos(a) - z * Math.sin(a);
+        const zr = x * Math.sin(a) + z * Math.cos(a);
+        return { x: cx + xr * 88, y: cy - 35 + y * 88 + zr * 16, z: zr };
+      });
+      proj.forEach((p, idx) => {
+        ctx.strokeStyle = p.z > 0 ? C.cyan : 'rgba(88,196,221,0.45)';
+        ctx.lineWidth = p.z > 0 ? 4 : 2;
+        ctx.beginPath(); ctx.moveTo(cx, cy - 35); ctx.lineTo(p.x, p.y); ctx.stroke();
+        drawGlowCircle(ctx, p.x, p.y, p.z > 0 ? 11 : 8, C.emerald);
+        ctx.fillStyle = '#06100a'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('H', p.x, p.y + 4);
+      });
+      drawGlowCircle(ctx, cx, cy - 35, 16, C.cyan);
+      ctx.fillStyle = '#06101a'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('C', cx, cy - 31);
+      ctx.fillStyle = C.amber; ctx.font = 'bold 12px monospace';
+      ctx.fillText("109° 28' Tetrahedral", cx, cy + 72);
+      // Catenation bars at bottom
+      const bars = [['C–C', 335, C.cyan], ['Si–Si', 220, C.amber], ['Ge–Ge', 167, C.coral]];
+      ctx.textAlign = 'left';
+      bars.forEach(([lbl, val, col], i) => {
+        const bx = rx + 24, by = ry + 266 + i * 24;
+        const w = (val / 350) * 210 * Math.min(1, 0.4 + 0.6 * Math.abs(Math.sin(t * 0.4 + 1)));
+        ctx.fillStyle = C.muted; ctx.font = '11px monospace'; ctx.fillText(lbl, bx, by + 11);
+        ctx.fillStyle = col; roundRect(ctx, bx + 48, by, w, 13, 4); ctx.fill();
+        ctx.fillStyle = C.text; ctx.fillText(val + ' kJ/mol', bx + 54 + w, by + 11);
+      });
+    }
+    else if (type === 'hybridisation') {
+      // Three orbital shapes sp3, sp2, sp
+      const specs = [
+        { name: 'sp³ (25% s)', ang: "109°28'", col: C.cyan, len: 56, y: ry + 85 },
+        { name: 'sp² (33% s)', ang: '120° Planar', col: C.emerald, len: 45, y: ry + 175 },
+        { name: 'sp (50% s)', ang: '180° Linear', col: C.coral, len: 34, y: ry + 265 }
+      ];
+      specs.forEach((s, i) => {
+        const pulse = 1 + 0.05 * Math.sin(t * 2 + i);
+        ctx.save();
+        ctx.translate(rx + 120, s.y);
+        // Large lobe
+        ctx.fillStyle = s.col + '33'; ctx.strokeStyle = s.col; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.ellipse(s.len * 0.55 * pulse, 0, s.len * 0.65 * pulse, 18 + i * 3, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Small lobe
+        ctx.beginPath(); ctx.ellipse(-14, 0, 14, 10, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        drawGlowCircle(ctx, 0, 0, 5, C.amber);
+        ctx.restore();
+        ctx.fillStyle = s.col; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'left';
+        ctx.fillText(s.name, rx + 205, s.y - 4);
+        ctx.fillStyle = C.muted; ctx.font = '12px monospace';
+        ctx.fillText(s.ang, rx + 205, s.y + 15);
+      });
+      ctx.fillStyle = C.amber; ctx.font = '12px monospace'; ctx.textAlign = 'center';
+      ctx.fillText('Higher % s-char ⇒ Shorter, Stronger, More EN!', cx, ry + 325);
+    }
+    else if (type === 'bond_graph') {
+      const data = [
+        ['C–C (sp³)', 1.54, 83, C.cyan],
+        ['C–C (sp²)', 1.48, 92, C.violet],
+        ['C–C (sp)', 1.38, 104, C.amber],
+        ['C=C', 1.34, 171, C.emerald],
+        ['C≡C', 1.20, 230, C.coral]
+      ];
+      ctx.textAlign = 'left';
+      ctx.fillStyle = C.muted; ctx.font = '11px monospace';
+      ctx.fillText('Bond        Length (Å)   BDE (kcal/mol)', rx + 18, ry + 54);
+      data.forEach(([lbl, len, bde, col], i) => {
+        const y = ry + 78 + i * 48;
+        ctx.fillStyle = C.text; ctx.font = 'bold 12px monospace'; ctx.fillText(lbl, rx + 18, y + 12);
+        // Length bar
+        const lw = (len / 1.65) * 90;
+        ctx.fillStyle = C.cyan + '55'; roundRect(ctx, rx + 102, y, lw, 14, 4); ctx.fill();
+        ctx.fillStyle = C.cyan; ctx.font = '11px monospace'; ctx.fillText(len.toFixed(2), rx + 106, y + 11);
+        // BDE bar animated
+        const bw = (bde / 245) * 135 * (0.85 + 0.15 * Math.sin(t * 1.5 + i));
+        ctx.fillStyle = col; roundRect(ctx, rx + 204, y, bw, 14, 4); ctx.fill();
+        ctx.fillStyle = '#060a14'; ctx.font = 'bold 11px monospace'; ctx.fillText(bde, rx + 210, y + 11);
+      });
+      ctx.fillStyle = C.amber; ctx.font = '12px monospace'; ctx.textAlign = 'center';
+      ctx.fillText('Length ↓   ⇒   Bond Strength ↑', cx, ry + 328);
+    }
+    else if (type === 'structural_rep') {
+      // Zig-zag bond line + linear alkyne + 3D wedge
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 3;
+      ctx.beginPath();
+      const pts = [[rx+35, ry+115],[rx+85, ry+75],[rx+135, ry+115],[rx+185, ry+75],[rx+235, ry+115]];
+      pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+      ctx.stroke();
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 12px monospace';
+      ctx.fillText('Bond-Line Zig-Zag (Pentane)', rx + 35, ry + 58);
+      // Linear Alkyne
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(rx+40, ry+190); ctx.lineTo(rx+320, ry+190); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(rx+130, ry+183); ctx.lineTo(rx+230, ry+183); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(rx+130, ry+197); ctx.lineTo(rx+230, ry+197); ctx.stroke();
+      ctx.fillStyle = C.amber; ctx.fillText('Alkyne MUST be 180° Linear!', rx + 55, ry + 168);
+      // 3D Wedge-Dash
+      const wx = cx, wy = ry + 275;
+      ctx.strokeStyle = C.text; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(wx, wy); ctx.lineTo(wx, wy - 45); ctx.moveTo(wx, wy); ctx.lineTo(wx - 50, wy + 25); ctx.stroke();
+      // Solid wedge
+      ctx.fillStyle = C.cyan;
+      ctx.beginPath(); ctx.moveTo(wx, wy); ctx.lineTo(wx + 55, wy + 20); ctx.lineTo(wx + 48, wy + 34); ctx.closePath(); ctx.fill();
+      // Dashed wedge
+      ctx.strokeStyle = C.coral; ctx.lineWidth = 2;
+      for (let k = 1; k <= 5; k++) {
+        ctx.beginPath(); ctx.moveTo(wx + k*8, wy - k*5 - k*1.1); ctx.lineTo(wx + k*8, wy - k*5 + k*1.1); ctx.stroke();
+      }
+      ctx.fillStyle = C.cyan; ctx.font = '11px monospace'; ctx.fillText('▲ Toward You', wx + 60, wy + 32);
+      ctx.fillStyle = C.coral; ctx.fillText('⋯ Away', wx + 55, wy - 25);
+    }
+    else if (type === 'classification_tree' || type === 'isomer_tree') {
+      const rootLabel = type === 'classification_tree' ? 'Organic Skeletons' : 'Isomerism';
+      const branches = type === 'classification_tree'
+        ? [['Acyclic', 'Straight / Branched', C.cyan], ['Homocyclic', 'Alicyclic / Aromatic', C.emerald], ['Heterocyclic', 'THF / Furan / Pyridine', C.amber]]
+        : [['Chain & Position', 'Skeleton / Locant', C.cyan], ['Functional & Ring', 'ROH↔ROR / C3H6', C.emerald], ['Metamer & Tautomer', '–O– / Keto ⇌ Enol', C.amber]];
+      roundRect(ctx, cx - 85, ry + 45, 170, 34, 8); ctx.fillStyle = C.violet + '33'; ctx.fill(); ctx.strokeStyle = C.violet; ctx.stroke();
+      ctx.fillStyle = C.text; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(rootLabel, cx, ry + 67);
+      branches.forEach(([b1, b2, col], i) => {
+        const bx = rx + 62 + i * 122, by = ry + 150;
+        ctx.strokeStyle = col; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(cx, ry + 79); ctx.lineTo(bx, by - 18); ctx.stroke();
+        roundRect(ctx, bx - 54, by - 18, 108, 66, 9); ctx.fillStyle = col + '22'; ctx.fill(); ctx.stroke();
+        ctx.fillStyle = col; ctx.font = 'bold 11.5px sans-serif'; ctx.fillText(b1, bx, by + 6);
+        ctx.fillStyle = C.muted; ctx.font = '10px monospace'; ctx.fillText(b2, bx, by + 28);
+      });
+      // Keto-Enol live arrow or Heterocycle ring at bottom
+      if (type === 'isomer_tree') {
+        ctx.fillStyle = C.text; ctx.font = 'bold 13px monospace';
+        ctx.fillText('CH3–C(=O)–CH3   ⇌   CH2=C(OH)–CH3', cx, ry + 275);
+        drawCurvedElectronArrow(ctx, cx - 100, ry + 255, cx - 50, ry + 225, cx - 10, ry + 255, t, C.amber);
+        ctx.fillStyle = C.emerald; ctx.font = '11.5px monospace';
+        ctx.fillText('1,3-Migration of α-H (Dynamic Equilibrium!)', cx, ry + 305);
+      } else {
+        // Draw Pyridine & Furan rings
+        const drawPoly = (px, py, sides, r, label, hetero) => {
+          ctx.beginPath();
+          for (let k = 0; k < sides; k++) {
+            const ang = -Math.PI/2 + k * 2 * Math.PI / sides;
+            const x = px + r * Math.cos(ang), y = py + r * Math.sin(ang);
+            k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+          }
+          ctx.closePath(); ctx.strokeStyle = C.cyan; ctx.lineWidth = 2.2; ctx.stroke();
+          ctx.beginPath(); ctx.arc(px, py, r * 0.52, 0, Math.PI * 2); ctx.strokeStyle = C.amber; ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.fillStyle = C.coral; ctx.font = 'bold 12px monospace'; ctx.fillText(hetero, px, py + r + 3);
+          ctx.fillStyle = C.muted; ctx.font = '11px sans-serif'; ctx.fillText(label, px, py + r + 20);
+        };
+        drawPoly(cx - 85, ry + 265, 5, 28, 'Furan (6π)', 'O');
+        drawPoly(cx + 5, ry + 265, 5, 28, 'Pyrrole (6π)', 'NH');
+        drawPoly(cx + 95, ry + 265, 6, 28, 'Pyridine (6π)', 'N');
+      }
+    }
+    else if (type === 'iupac_builder' || type === 'functional_grid') {
+      const slots = type === 'iupac_builder'
+        ? [['2° Prefix', '3-chloro', C.coral], ['1° Prefix', '(cyclo)', C.violet], ['Word Root', 'but', C.cyan], ['1° Suffix', 'an(e)', C.amber], ['2° Suffix', '-1-ol', C.emerald]]
+        : [['Alcohol', '–OH (H-bond)', C.emerald], ['Aldehyde', '–CHO (C-1)', C.cyan], ['Carboxyl', '–COOH', C.coral], ['Ketone', '>C=O', C.amber], ['Amine', '–NH2', C.violet]];
+      const activeSlot = Math.floor(t * 0.9) % slots.length;
+      slots.forEach(([top, bot, col], i) => {
+        const y = ry + 48 + i * 54;
+        const glow = i === activeSlot;
+        roundRect(ctx, rx + 22, y, rw - 44, 42, 9);
+        ctx.fillStyle = glow ? col + '33' : 'rgba(20,30,55,0.7)';
+        ctx.fill();
+        ctx.strokeStyle = glow ? col : 'rgba(88,196,221,0.25)';
+        ctx.lineWidth = glow ? 2.5 : 1.2;
+        ctx.stroke();
+        ctx.fillStyle = col; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'left';
+        ctx.fillText(top, rx + 36, y + 26);
+        ctx.fillStyle = C.text; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'right';
+        ctx.fillText(bot, rx + rw - 36, y + 26);
+      });
+    }
+    else if (type === 'alkane_chain') {
+      // Animated zig-zag carbon chain with numbering & bicyclo
+      const pts = [[rx+35, ry+145],[rx+82, ry+95],[rx+130, ry+145],[rx+178, ry+95],[rx+226, ry+145],[rx+274, ry+95],[rx+322, ry+145]];
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 3.5;
+      ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke();
+      // Substituent at C3 & C5
+      ctx.strokeStyle = C.emerald; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(pts[2][0], pts[2][1]); ctx.lineTo(pts[2][0], pts[2][1]+42); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pts[4][0], pts[4][1]); ctx.lineTo(pts[4][0], pts[4][1]+32); ctx.stroke();
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
+      ctx.fillText('–C2H5 (3)', pts[2][0], pts[2][1]+56);
+      ctx.fillText('–CH3 (5)', pts[4][0], pts[4][1]+46);
+      const step = Math.floor(t * 2) % 7;
+      pts.forEach((p, i) => {
+        drawGlowCircle(ctx, p[0], p[1], i === step ? 12 : 9, i === step ? C.amber : '#1a2748');
+        ctx.fillStyle = i === step ? '#060a14' : C.text; ctx.font = 'bold 11px monospace';
+        ctx.fillText(String(i + 1), p[0], p[1] + 4);
+      });
+      ctx.fillStyle = C.amber; ctx.font = 'bold 12px monospace';
+      ctx.fillText('3-Ethyl-5-methylheptane (Alphabet Tie-Breaker!)', cx, ry + 62);
+      // Bicyclo preview
+      ctx.strokeStyle = C.violet; ctx.lineWidth = 2.5;
+      ctx.strokeRect(cx - 58, ry + 235, 116, 62);
+      ctx.beginPath(); ctx.moveTo(cx, ry + 235); ctx.lineTo(cx, ry + 297); ctx.stroke();
+      drawGlowCircle(ctx, cx, ry + 235, 6, C.amber);
+      drawGlowCircle(ctx, cx, ry + 297, 6, C.amber);
+      ctx.fillStyle = C.violet; ctx.fillText('Bicyclo[2.2.0]hexane · Bridgeheads Glow!', cx, ry + 320);
+    }
+    else if (type === 'polyfunctional_ladder') {
+      const groups = ['–COOH (oic acid)', '–SO3H (sulphonic)', '–COOR (oate)', '–COCl (oyl chl.)', '–CONH2 (amide)', '–CN (nitrile)', '–CHO (al / oxo)', '>C=O (one / oxo)', '–OH (ol / hydroxy)', '–NH2 (amine)'];
+      const hi = Math.floor(t * 1.4) % groups.length;
+      groups.forEach((g, i) => {
+        const y = ry + 42 + i * 28;
+        const isHi = i === hi;
+        roundRect(ctx, rx + 26, y, rw - 52, 23, 6);
+        ctx.fillStyle = isHi ? 'rgba(244,185,66,0.28)' : 'rgba(20,30,55,0.65)';
+        ctx.fill();
+        ctx.strokeStyle = isHi ? C.amber : 'rgba(88,196,221,0.2)'; ctx.lineWidth = 1.2; ctx.stroke();
+        ctx.fillStyle = isHi ? C.amber : C.text; ctx.font = (isHi ? 'bold ' : '') + '12px monospace'; ctx.textAlign = 'left';
+        ctx.fillText((i + 1) + '. ' + g, rx + 36, y + 16);
+      });
+    }
+    else if (type === 'dbe_calc') {
+      ctx.textAlign = 'center';
+      roundRect(ctx, rx + 20, ry + 48, rw - 40, 56, 10);
+      ctx.fillStyle = 'rgba(88,196,221,0.14)'; ctx.fill(); ctx.strokeStyle = C.cyan; ctx.stroke();
+      ctx.fillStyle = C.cyan; ctx.font = 'bold 16px monospace';
+      ctx.fillText('DBE = C + 1 – (H + X – N)/2', cx, ry + 82);
+      // C4H6 breakdown cards
+      const boxes = [['2 Alkynes', 'But-1-yne\nBut-2-yne', C.cyan], ['2 Dienes', '1,3- & 1,2-\nButadiene', C.emerald], ['4 Cyclo', 'Cyclobutene\n+ 3 C3-rings', C.amber], ['1 Bicyclo', '[1.1.0]\nButane', C.coral]];
+      boxes.forEach(([h, b, col], i) => {
+        const bx = rx + 22 + (i % 2) * 168, by = ry + 126 + Math.floor(i / 2) * 86;
+        roundRect(ctx, bx, by, 156, 72, 9);
+        ctx.fillStyle = col + '1f'; ctx.fill(); ctx.strokeStyle = col; ctx.stroke();
+        ctx.fillStyle = col; ctx.font = 'bold 13px sans-serif'; ctx.fillText(h, bx + 78, by + 24);
+        ctx.fillStyle = C.text; ctx.font = '11px monospace';
+        b.split('\n').forEach((ln, k) => ctx.fillText(ln, bx + 78, by + 44 + k * 15));
+      });
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 12px monospace';
+      ctx.fillText('Total C4H6 Isomers = 2 + 2 + 4 + 1 = 9!', cx, ry + 324);
+    }
+    else if (type === 'chirality_mirror') {
+      // Dashed vertical mirror plane
+      ctx.setLineDash([6, 5]); ctx.strokeStyle = C.amber; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(cx, ry + 44); ctx.lineTo(cx, ry + 260); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = C.amber; ctx.font = '11px monospace'; ctx.textAlign = 'center';
+      ctx.fillText('MIRROR PLANE', cx, ry + 275);
+      // Left (+)-Lactic Acid and Right (-)-Lactic Acid
+      const drawChiral = (px, py, flip, lbl, col) => {
+        const wob = Math.sin(t * 1.5) * 3;
+        ctx.strokeStyle = col; ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(px, py); ctx.lineTo(px, py - 58);
+        ctx.moveTo(px, py); ctx.lineTo(px - flip * 55, py + 28 + wob);
+        ctx.moveTo(px, py); ctx.lineTo(px + flip * 52, py + 12);
+        ctx.moveTo(px, py); ctx.lineTo(px + flip * 25, py + 55);
+        ctx.stroke();
+        drawGlowCircle(ctx, px, py, 11, col);
+        ctx.fillStyle = '#060a14'; ctx.font = 'bold 11px sans-serif'; ctx.fillText('C*', px, py + 4);
+        ctx.fillStyle = C.text; ctx.font = 'bold 11px monospace';
+        ctx.fillText('COOH', px, py - 65);
+        ctx.fillStyle = C.emerald; ctx.fillText('OH', px + flip * 62, py + 15);
+        ctx.fillStyle = C.coral; ctx.fillText('CH3', px - flip * 62, py + 38);
+        ctx.fillStyle = C.muted; ctx.fillText('H', px + flip * 30, py + 68);
+        ctx.fillStyle = col; ctx.font = 'bold 12px sans-serif'; ctx.fillText(lbl, px, py + 95);
+      };
+      drawChiral(cx - 90, ry + 140, 1, '(+)-Lactic Acid', C.cyan);
+      drawChiral(cx + 90, ry + 140, -1, '(–)-Lactic Acid', C.violet);
+      ctx.fillStyle = C.coral; ctx.font = 'bold 11.5px monospace';
+      ctx.fillText('Non-Superimposable ⇒ Optically Active!', cx, ry + 318);
+    }
+    else if (type === 'fischer_ez') {
+      // Left: Fischer Cross; Right: E/Z Double Bond
+      const fx = rx + 95, fy = ry + 155;
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(fx, fy - 62); ctx.lineTo(fx, fy + 62); ctx.stroke();
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(fx - 52, fy); ctx.lineTo(fx + 52, fy); ctx.stroke();
+      ctx.textAlign = 'center'; ctx.font = 'bold 11.5px monospace';
+      ctx.fillStyle = C.text; ctx.fillText('COOH (C-1)', fx, fy - 70); ctx.fillText('CH3', fx, fy + 78);
+      ctx.fillStyle = C.emerald; ctx.fillText('OH', fx + 65, fy + 4);
+      ctx.fillStyle = C.muted; ctx.fillText('H', fx - 62, fy + 4);
+      ctx.fillStyle = C.amber; ctx.font = '10.5px monospace'; ctx.fillText('Horiz = Toward You', fx, fy + 102);
+
+      // Right: Z-isomer with CIP badges
+      const ex = rx + 265, ey = ry + 155;
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(ex - 26, ey - 4); ctx.lineTo(ex + 26, ey - 4); ctx.moveTo(ex - 26, ey + 4); ctx.lineTo(ex + 26, ey + 4); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(ex - 26, ey); ctx.lineTo(ex - 58, ey - 38);
+      ctx.moveTo(ex - 26, ey); ctx.lineTo(ex - 58, ey + 38);
+      ctx.moveTo(ex + 26, ey); ctx.lineTo(ex + 58, ey - 38);
+      ctx.moveTo(ex + 26, ey); ctx.lineTo(ex + 58, ey + 38);
+      ctx.stroke();
+      ctx.fillStyle = C.coral; ctx.font = 'bold 12px monospace';
+      ctx.fillText('Br [1]', ex - 64, ey - 46); ctx.fillText('Cl [1]', ex + 64, ey - 46);
+      ctx.fillStyle = C.muted;
+      ctx.fillText('H [2]', ex - 64, ey + 52); ctx.fillText('CH3 [2]', ex + 66, ey + 52);
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 12px sans-serif';
+      ctx.fillText('Z-Isomer (Same Side!)', ex, ey + 90);
+      ctx.fillStyle = C.amber; ctx.font = '11px monospace';
+      ctx.fillText('Maleic sol. 788 vs Fumaric 0.7 g/100mL', cx, ry + 322);
+    }
+    else if (type === 'inductive_flow') {
+      // Animated sigma chain C3 -> C2 -> C1 -> Cl
+      const xs = [rx+52, rx+130, rx+208, rx+295];
+      const y = ry + 110;
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(xs[0], y); ctx.lineTo(xs[3], y); ctx.stroke();
+      // Animated arrowheads pulsing rightward
+      const shift = (t * 28) % 58;
+      [0, 1, 2].forEach(i => {
+        const ax = xs[i] + 15 + shift * 0.7;
+        drawArrow(ctx, ax - 14, y, ax, y, C.coral, 2.2);
+      });
+      const lbls = [['C3', 'δδδ+', C.cyan], ['C2', 'δδ+', C.cyan], ['C1', 'δ+', C.amber], ['Cl', 'δ–', C.coral]];
+      ctx.textAlign = 'center';
+      lbls.forEach(([at, ch, col], i) => {
+        drawGlowCircle(ctx, xs[i], y, 16, col);
+        ctx.fillStyle = '#060a14'; ctx.font = 'bold 12px sans-serif'; ctx.fillText(at, xs[i], y + 4);
+        ctx.fillStyle = col; ctx.font = 'bold 12px monospace'; ctx.fillText(ch, xs[i], y - 24);
+      });
+      // Acid pKa Staircase
+      const pkas = [['CH3COOH', 4.76, C.cyan], ['ClCH2COOH', 2.86, C.emerald], ['Cl2CHCOOH', 1.29, C.amber], ['Cl3CCOOH', 0.65, C.coral]];
+      ctx.textAlign = 'left';
+      pkas.forEach(([nm, pk, col], i) => {
+        const py = ry + 185 + i * 32;
+        const bw = (pk / 5.0) * 165;
+        ctx.fillStyle = C.text; ctx.font = '11.5px monospace'; ctx.fillText(nm, rx + 22, py + 13);
+        ctx.fillStyle = col; roundRect(ctx, rx + 115, py, bw, 16, 4); ctx.fill();
+        ctx.fillStyle = C.muted; ctx.fillText('pKa ' + pk.toFixed(2), rx + 122 + bw, py + 13);
+      });
+      ctx.fillStyle = C.amber; ctx.font = 'bold 11.5px monospace'; ctx.textAlign = 'center';
+      ctx.fillText('Lower pKa ⇒ STRONGER Acid (More –I Cl)', cx, ry + 328);
+    }
+    else if (type === 'resonance_ring') {
+      // Glowing delocalized benzene ring + 36 kcal/mol energy valley
+      const bx = rx + 108, by = ry + 160, R = 58;
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const ang = -Math.PI/2 + k * Math.PI/3;
+        const x = bx + R * Math.cos(ang), y = by + R * Math.sin(ang);
+        k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+      ctx.closePath(); ctx.strokeStyle = C.cyan; ctx.lineWidth = 3; ctx.stroke();
+      // Rotating delocalized pi ring particles
+      ctx.beginPath(); ctx.arc(bx, by, R * 0.62, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(244,185,66,0.45)'; ctx.lineWidth = 2; ctx.stroke();
+      for (let k = 0; k < 6; k++) {
+        const ang = t * 1.4 + k * Math.PI / 3;
+        drawGlowCircle(ctx, bx + R * 0.62 * Math.cos(ang), by + R * 0.62 * Math.sin(ang), 4.2, C.amber);
+      }
+      ctx.textAlign = 'center'; ctx.fillStyle = C.cyan; ctx.font = 'bold 12px monospace';
+      ctx.fillText('All C–C = 1.39 Å', bx, by + 84);
+      // Right: Resonance Energy Diagram
+      const ex = rx + 210;
+      ctx.strokeStyle = C.coral; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(ex, ry + 86); ctx.lineTo(ex + 125, ry + 86); ctx.stroke();
+      ctx.strokeStyle = C.emerald; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(ex, ry + 195); ctx.lineTo(ex + 125, ry + 195); ctx.stroke();
+      drawArrow(ctx, ex + 62, ry + 92, ex + 62, ry + 188, C.amber, 2.5);
+      ctx.fillStyle = C.coral; ctx.font = '10.5px monospace'; ctx.fillText('Hypoth. Triene (-85.8)', ex + 62, ry + 76);
+      ctx.fillStyle = C.amber; ctx.font = 'bold 13px monospace'; ctx.fillText('RE = 36 kcal/mol', ex + 62, ry + 145);
+      ctx.fillStyle = C.emerald; ctx.font = '10.5px monospace'; ctx.fillText('Real Benzene (-49.8)', ex + 62, ry + 215);
+      ctx.fillStyle = C.violet; ctx.font = '11.5px monospace';
+      ctx.fillText('Phenoxide (5 no-charge) >> Ethanol!', cx, ry + 312);
+    }
+    else if (type === 'hyperconj_steric') {
+      // Top: sigma-p overlap; Bottom: cis steric clash vs trans
+      ctx.textAlign = 'center';
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 12px monospace';
+      ctx.fillText('Baker–Nathan σ(C–H) → p Overlap', cx, ry + 52);
+      // C–C bond
+      ctx.strokeStyle = C.cyan; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(cx - 55, ry + 125); ctx.lineTo(cx + 55, ry + 125); ctx.stroke();
+      // C-H vertical bond + p-orbital
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(cx - 55, ry + 125); ctx.lineTo(cx - 55, ry + 75); ctx.stroke();
+      ctx.fillStyle = C.violet + '33'; ctx.strokeStyle = C.violet; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(cx + 55, ry + 95, 16, 30, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(cx + 55, ry + 155, 16, 30, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      drawCurvedElectronArrow(ctx, cx - 50, ry + 95, cx, ry + 65, cx + 44, ry + 95, t, C.emerald);
+      ctx.fillStyle = C.text; ctx.font = 'bold 12px monospace'; ctx.fillText('H', cx - 55, ry + 68);
+      ctx.fillText('C⁺ / C=C', cx + 55, ry + 130);
+
+      // Bottom: Cis steric clash red glow
+      const pulseR = 22 + 5 * Math.sin(t * 3);
+      ctx.fillStyle = 'rgba(255,107,107,0.28)';
+      ctx.beginPath(); ctx.arc(cx - 32, ry + 235, pulseR, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + 32, ry + 235, pulseR, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = C.coral; ctx.font = 'bold 12px monospace';
+      ctx.fillText('CH3   ⚡CLASH⚡   CH3', cx, ry + 240);
+      ctx.fillStyle = C.amber; ctx.font = '11.5px monospace';
+      ctx.fillText('cis-2-butene (28.6) vs trans (27.6 kcal/mol)', cx, ry + 312);
+    }
+    else if (type === 'ortho_chart') {
+      // Toluic Acids Ortho Effect bar chart (Chhaya p.383)
+      ctx.textAlign = 'left';
+      ctx.fillStyle = C.amber; ctx.font = 'bold 12px monospace';
+      ctx.fillText('Toluic Acids Acidity (p.383 — Lower pKa = Stronger!)', rx + 16, ry + 54);
+      const rows = [
+        ['o-Toluic (ORTHO!)', 3.91, C.coral],
+        ['Benzoic Acid', 4.17, C.cyan],
+        ['m-Toluic', 4.27, C.emerald],
+        ['p-Toluic', 4.37, C.violet]
+      ];
+      rows.forEach(([nm, pk, col], i) => {
+        const y = ry + 74 + i * 34;
+        const w = (pk / 4.8) * 140;
+        ctx.fillStyle = C.text; ctx.font = '11.5px monospace'; ctx.fillText(nm, rx + 16, y + 14);
+        ctx.fillStyle = col; roundRect(ctx, rx + 158, y, w, 17, 4); ctx.fill();
+        ctx.fillStyle = C.amber; ctx.fillText(pk.toFixed(2), rx + 164 + w, y + 14);
+      });
+      ctx.fillStyle = C.cyan; ctx.font = 'bold 12px monospace';
+      ctx.fillText('Toluidines Basicity (pKa conj. acid — Higher = Stronger!)', rx + 16, ry + 226);
+      const bro = [['p-Toluidine', 5.12, C.emerald], ['m-Toluidine', 4.69, C.cyan], ['Aniline', 4.58, C.violet], ['o-Toluidine (SIP!)', 4.39, C.coral]];
+      bro.forEach(([nm, pk, col], i) => {
+        const y = ry + 240 + i * 24;
+        const w = (pk / 5.5) * 140;
+        ctx.fillStyle = C.text; ctx.font = '11px monospace'; ctx.fillText(nm, rx + 16, y + 12);
+        ctx.fillStyle = col; roundRect(ctx, rx + 158, y, w, 13, 4); ctx.fill();
+        ctx.fillStyle = C.text; ctx.fillText(pk.toFixed(2), rx + 164 + w, y + 12);
+      });
+    }
+    else if (type === 'intermediates_energy') {
+      // Three geometries: Carbocation (planar), Radical, Carbanion (pyramidal)
+      const cols = [
+        { name: 'C⁺ (sp²)', sub: '6 e⁻ · Planar', col: C.coral, x: rx + 68 },
+        { name: 'C• (sp²)', sub: '7 e⁻ · Paramag.', col: C.amber, x: rx + 184 },
+        { name: 'C⁻ (sp³)', sub: '8 e⁻ · Pyramidal', col: C.emerald, x: rx + 300 }
+      ];
+      ctx.textAlign = 'center';
+      cols.forEach((c, i) => {
+        const y = ry + 130;
+        drawGlowCircle(ctx, c.x, y, 18, c.col);
+        ctx.fillStyle = '#060a14'; ctx.font = 'bold 12px sans-serif'; ctx.fillText(c.name.split(' ')[0], c.x, y + 4);
+        ctx.strokeStyle = c.col; ctx.lineWidth = 2.2;
+        if (i < 2) {
+          // planar triangle
+          ctx.beginPath(); ctx.moveTo(c.x, y-18); ctx.lineTo(c.x, y-45);
+          ctx.moveTo(c.x-15, y+10); ctx.lineTo(c.x-36, y+28);
+          ctx.moveTo(c.x+15, y+10); ctx.lineTo(c.x+36, y+28); ctx.stroke();
+        } else {
+          // pyramidal with lone pair on top
+          ctx.fillStyle = C.amber; ctx.fillText('• •', c.x, y - 28);
+          ctx.beginPath(); ctx.moveTo(c.x, y+18); ctx.lineTo(c.x, y+46);
+          ctx.moveTo(c.x-15, y+12); ctx.lineTo(c.x-38, y+38);
+          ctx.moveTo(c.x+15, y+12); ctx.lineTo(c.x+38, y+38); ctx.stroke();
+        }
+        ctx.fillStyle = c.col; ctx.font = 'bold 12px monospace'; ctx.fillText(c.name, c.x, ry + 205);
+        ctx.fillStyle = C.muted; ctx.font = '10.5px sans-serif'; ctx.fillText(c.sub, c.x, ry + 224);
+      });
+      ctx.fillStyle = C.cyan; ctx.font = 'bold 12px monospace';
+      ctx.fillText('1,2-Hydride / Methyl Shift → More Stable C⁺', cx, ry + 286);
+      drawCurvedElectronArrow(ctx, cx - 75, ry + 266, cx, ry + 240, cx + 75, ry + 266, t, C.amber);
+    }
+    else if (type === 'reaction_types') {
+      const cards = [
+        ['SN2 Inversion', 'Nu:⁻ → C–X (1 step)\nCH3 > 1° > 2° >> 3°', C.cyan],
+        ['SN1 Carbocation', 'C–X → C⁺ → Nu–C\n3° > 2° > 1° (Racemic)', C.emerald],
+        ['Addition (π→2σ)', 'C=C + E⁺ (AE)\nC=O + Nu⁻ (AN)', C.amber],
+        ['Elimination (2σ→π)', 'alc. KOH / Δ\nSaytzeff Alkene', C.coral]
+      ];
+      ctx.textAlign = 'center';
+      cards.forEach(([h, b, col], i) => {
+        const bx = rx + 20 + (i % 2) * 168, by = ry + 56 + Math.floor(i / 2) * 135;
+        roundRect(ctx, bx, by, 158, 118, 10);
+        ctx.fillStyle = col + '1c'; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = col; ctx.font = 'bold 13px sans-serif'; ctx.fillText(h, bx + 79, by + 30);
+        ctx.fillStyle = C.text; ctx.font = '11.5px monospace';
+        b.split('\n').forEach((ln, k) => ctx.fillText(ln, bx + 79, by + 62 + k * 22));
+      });
+    }
+    else if (type === 'purification_lab') {
+      // Animated TLC Chromatography Plate
+      const px = rx + 42, py = ry + 56, pw = 120, ph = 240;
+      roundRect(ctx, px, py, pw, ph, 6); ctx.fillStyle = '#141e38'; ctx.fill(); ctx.strokeStyle = C.cyan; ctx.stroke();
+      // Baseline & Solvent front
+      ctx.strokeStyle = C.muted; ctx.setLineDash([4,4]);
+      ctx.beginPath(); ctx.moveTo(px+8, py+210); ctx.lineTo(px+pw-8, py+210); ctx.stroke();
+      ctx.strokeStyle = C.cyan;
+      ctx.beginPath(); ctx.moveTo(px+8, py+30); ctx.lineTo(px+pw-8, py+30); ctx.stroke();
+      ctx.setLineDash([]);
+      const frac = 0.35 + 0.65 * Math.min(1, ((t * 0.25) % 1.3));
+      const yBlue = py + 210 - 150 * frac;
+      const yRed = py + 210 - 85 * frac;
+      drawGlowCircle(ctx, px + 40, yBlue, 9, C.cyan);
+      drawGlowCircle(ctx, px + 82, yRed, 9, C.coral);
+      ctx.fillStyle = C.text; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
+      ctx.fillText('TLC Plate (Rf ≤ 1)', px + pw/2, py + ph + 20);
+      // Right: Distillation Matcher
+      ctx.textAlign = 'left';
+      const dists = [
+        ['Simple (>40°)', 'CHCl3 + Aniline', C.cyan],
+        ['Fractional', 'Crude Oil / Bz+Tol', C.emerald],
+        ['Vacuum', 'Glycerol (290°C!)', C.amber],
+        ['Steam', 'o- vs p-Nitrophenol', C.coral]
+      ];
+      dists.forEach(([h, v, col], i) => {
+        const dy = ry + 62 + i * 62;
+        roundRect(ctx, rx + 182, dy, 168, 50, 8);
+        ctx.fillStyle = col + '1f'; ctx.fill(); ctx.strokeStyle = col; ctx.stroke();
+        ctx.fillStyle = col; ctx.font = 'bold 12px sans-serif'; ctx.fillText(h, rx + 192, dy + 20);
+        ctx.fillStyle = C.text; ctx.font = '11px monospace'; ctx.fillText(v, rx + 192, dy + 38);
+      });
+    }
+    else if (type === 'lassaigne_lab') {
+      // 4 Glowing Animated Chemistry Test Tubes!
+      const tubes = [
+        { lbl: 'N', sub: 'Prussian Blue', col: '#2979ff', x: rx + 58 },
+        { lbl: 'N + S', sub: 'Blood Red', col: '#ff3b3b', x: rx + 142 },
+        { lbl: 'S', sub: 'Violet', col: '#b76cff', x: rx + 226 },
+        { lbl: 'Cl/Br/I', sub: 'AgX ppt', col: '#f4e06d', x: rx + 310 }
+      ];
+      ctx.textAlign = 'center';
+      tubes.forEach((tb, i) => {
+        const ty = ry + 85, th = 148, tw = 42;
+        const fillH = 65 + 15 * Math.sin(t * 2 + i);
+        // Glass outline
+        roundRect(ctx, tb.x - tw/2, ty, tw, th, 18);
+        ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(200,220,255,0.55)'; ctx.lineWidth = 2; ctx.stroke();
+        // Liquid
+        ctx.save();
+        roundRect(ctx, tb.x - tw/2 + 3, ty + th - fillH, tw - 6, fillH - 3, 14);
+        ctx.fillStyle = tb.col; ctx.shadowColor = tb.col; ctx.shadowBlur = 14; ctx.fill();
+        ctx.restore();
+        ctx.fillStyle = C.text; ctx.font = 'bold 12.5px monospace'; ctx.fillText(tb.lbl, tb.x, ty - 12);
+        ctx.fillStyle = C.amber; ctx.font = '11px sans-serif'; ctx.fillText(tb.sub, tb.x, ty + th + 22);
+      });
+      ctx.fillStyle = C.coral; ctx.font = 'bold 11.5px monospace';
+      ctx.fillText('Boil SFE + conc. HNO3 before AgNO3!', cx, ry + 305);
+      ctx.fillStyle = C.muted; ctx.font = '11px monospace';
+      ctx.fillText('Hydrazine (NH2NH2) FAILS (no carbon!)', cx, ry + 324);
+    }
+    else if (type === 'quant_analysis') {
+      const formulas = [
+        ['Liebig % C', '(3 / 11) × (mCO2 / w) × 100', C.cyan],
+        ['Liebig % H', '(1 / 9) × (mH2O / w) × 100', C.emerald],
+        ['Dumas % N', 'V_STP / (8 × w)  [No Calc!]', C.amber],
+        ['Kjeldahl % N', '(1.4 × N × V_mL) / w', C.violet],
+        ['Carius S / P', 'BaSO4 (32/233) · Mg2P2O7 (62/222)', C.coral]
+      ];
+      formulas.forEach(([k, v, col], i) => {
+        const y = ry + 48 + i * 56;
+        roundRect(ctx, rx + 16, y, rw - 32, 46, 8);
+        ctx.fillStyle = col + '1c'; ctx.fill(); ctx.strokeStyle = col; ctx.stroke();
+        ctx.textAlign = 'left'; ctx.fillStyle = col; ctx.font = 'bold 12px monospace'; ctx.fillText(k, rx + 28, y + 19);
+        ctx.fillStyle = C.text; ctx.font = 'bold 12px monospace'; ctx.fillText(v, rx + 28, y + 38);
+      });
+    }
+    else {
+      // boss_arena
+      const ang = t * 0.9;
+      for (let k = 0; k < 6; k++) {
+        const a = ang + k * Math.PI / 3;
+        drawGlowCircle(ctx, cx + 82 * Math.cos(a), cy - 10 + 82 * Math.sin(a), 7, [C.cyan, C.emerald, C.amber, C.coral, C.violet, C.cyan][k]);
+      }
+      drawGlowCircle(ctx, cx, cy - 10, 46, 'rgba(88,196,221,0.18)');
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(cx, cy - 10, 48, 0, Math.PI * 2); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = C.amber; ctx.font = 'bold 20px monospace'; ctx.fillText('UNIT 4', cx, cy - 14);
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 13px sans-serif'; ctx.fillText('100% READY', cx, cy + 10);
+      ctx.fillStyle = C.text; ctx.font = 'bold 12px monospace';
+      ctx.fillText('WBCHSE · WBJEE · JEE MAIN/ADV', cx, ry + 305);
+    }
+
+    ctx.restore();
+  }
+
+  window.WhiteboardEngine = {
+    render(canvas, session, sceneIdx, sceneProgress, animTime) {
+      if (!canvas || !session) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const ctx = canvas.getContext('2d');
+      ctx.save();
+      // Virtual coordinate system 960 x 540
+      const sx = canvas.width / 960;
+      const sy = canvas.height / 540;
+      ctx.scale(sx, sy);
+
+      // Dark 3B1B Slate Background
+      ctx.fillStyle = C.bg;
+      ctx.fillRect(0, 0, 960, 540);
+
+      // Subtle Math Grid
+      ctx.strokeStyle = C.grid;
+      ctx.lineWidth = 1;
+      for (let x = 0; x <= 960; x += 32) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 540); ctx.stroke();
+      }
+      for (let y = 0; y <= 540; y += 32) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(960, y); ctx.stroke();
+      }
+
+      const scene = session.scenes[sceneIdx] || session.scenes[0];
+
+      // Top Chalk Header Bar
+      ctx.fillStyle = 'rgba(15,22,41,0.92)';
+      ctx.fillRect(0, 0, 960, 74);
+      ctx.strokeStyle = 'rgba(88,196,221,0.3)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(0, 74); ctx.lineTo(960, 74); ctx.stroke();
+
+      // Badge
+      roundRect(ctx, 24, 16, 134, 24, 6);
+      ctx.fillStyle = 'rgba(88,196,221,0.18)'; ctx.fill();
+      ctx.fillStyle = C.cyan; ctx.font = 'bold 11.5px monospace'; ctx.textAlign = 'left';
+      ctx.fillText(`HOUR ${session.hour} · ${session.id} · §${session.section}`, 32, 32);
+
+      // Scene Tag
+      roundRect(ctx, 168, 16, 180, 24, 6);
+      ctx.fillStyle = 'rgba(244,185,66,0.16)'; ctx.fill();
+      ctx.fillStyle = C.amber; ctx.font = 'bold 11.5px monospace';
+      ctx.fillText(`${scene.stamp} · ${scene.label.toUpperCase()}`, 178, 32);
+
+      // Chhaya page badge right
+      ctx.fillStyle = C.muted; ctx.font = '12px monospace'; ctx.textAlign = 'right';
+      ctx.fillText(`Chhaya XI ${session.pages}  |  Scene ${sceneIdx + 1}/4`, 934, 32);
+
+      // Scene Heading
+      ctx.fillStyle = C.text; ctx.font = 'bold 21px sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText(scene.heading, 24, 62);
+
+      // Left Whiteboard Teaching Column (x: 24..542)
+      ctx.fillStyle = C.cyan; ctx.font = '600 14px sans-serif';
+      ctx.fillText(scene.sub, 24, 108);
+
+      // Formula Ribbon
+      roundRect(ctx, 24, 122, 518, 44, 9);
+      ctx.fillStyle = 'rgba(126,224,129,0.1)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(126,224,129,0.4)'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 12.5px monospace';
+      wrapText(ctx, session.formula, 36, 141, 494, 16);
+
+      // Progressive Chalk-Reveal Bullet Points
+      let by = 192;
+      const bullets = scene.bullets || [];
+      bullets.forEach((b, i) => {
+        const threshold = i * 0.16;
+        const alpha = Math.max(0.18, Math.min(1, (sceneProgress - threshold + 0.25) * 4));
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        drawGlowCircle(ctx, 34, by - 4, 4.5, i === bullets.length - 1 ? C.amber : C.cyan);
+        ctx.fillStyle = C.text;
+        ctx.font = '14.5px sans-serif';
+        by = wrapText(ctx, b, 48, by, 490, 21) + 10;
+        ctx.restore();
+      });
+
+      // Exam Trap Callout Box at bottom left
+      roundRect(ctx, 24, 390, 518, 52, 9);
+      ctx.fillStyle = 'rgba(255,107,107,0.11)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,107,107,0.48)'; ctx.lineWidth = 1.3; ctx.stroke();
+      ctx.fillStyle = '#ffd0d0'; ctx.font = '12px sans-serif';
+      wrapText(ctx, '⚡ ' + session.trap, 36, 408, 496, 16);
+
+      // Right Panel Animated Visual
+      drawDiagram(ctx, session.visual, animTime, sceneIdx, session);
+
+      // Bottom Progress Micro-bar inside stage
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(0, 536, 960, 4);
+      ctx.fillStyle = C.cyan;
+      ctx.fillRect(0, 536, 960 * Math.min(1, Math.max(0, sceneProgress)), 4);
+
+      ctx.restore();
+    }
+  };
+})();
+
+</script>
+<script>
+(function() {
+  const BRIDGE = window.AndroidTutor || null;
+  const SCENE_VIRTUAL_SEC = 225;
+  const VIRTUAL_RATE_1X = 6.0;
+
+  let COURSE = null;
+  let DATA = [];
+  let state = {
+    courseId: 'default',
+    sessionIdx: 0,
+    virtualTime: 0,
+    playing: false,
+    speed: 1.0,
+    voiceOn: false,
+    voiceName: '',
+    captionsOn: true,
+    drawMode: false,
+    drawColor: '#f4b942',
+    completed: {},
+    scores: {},
+    dictatedNotes: {},
+    quizTriggered: {}
+  };
+
+  let isSpeaking = false;
+  let lastFrame = performance.now();
+  let animTime = 0;
+  let lastSpokenScene = -1;
+
+  const $ = id => document.getElementById(id);
+  const boardCanvas = $('boardCanvas');
+  const drawCanvas = $('drawCanvas');
+  const dCtx = drawCanvas.getContext('2d');
+
+  function storageKey(cid) { return 'coursera_android_prog_' + cid; }
+  function loadProgress(cid) {
+    try {
+      const s = JSON.parse(localStorage.getItem(storageKey(cid)) || '{}');
+      state.completed = s.completed || {};
+      state.scores = s.scores || {};
+      state.dictatedNotes = s.dictatedNotes || {};
+      state.sessionIdx = typeof s.sessionIdx === 'number' ? s.sessionIdx : 0;
+      state.voiceName = s.voiceName || '';
+    } catch (e) {}
+  }
+  function saveProgress() {
+    try {
+      localStorage.setItem(storageKey(state.courseId), JSON.stringify({
+        completed: state.completed,
+        scores: state.scores,
+        dictatedNotes: state.dictatedNotes,
+        sessionIdx: state.sessionIdx,
+        voiceName: state.voiceName
+      }));
+    } catch (e) {}
+  }
+
+  function showToast(msg) {
+    const el = $('toastBar');
+    el.textContent = msg;
+    el.style.display = 'block';
+    clearTimeout(window._toastT);
+    window._toastT = setTimeout(() => { el.style.display = 'none'; }, 4200);
+  }
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.min(900, Math.floor(sec)));
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function currentSession() { return DATA[state.sessionIdx] || DATA[0]; }
+  function currentSceneIdx() {
+    const s = currentSession();
+    const maxI = s ? Math.max(0, s.scenes.length - 1) : 0;
+    return Math.min(maxI, Math.floor(state.virtualTime / SCENE_VIRTUAL_SEC));
+  }
+
+  function naturalize(raw) {
+    return String(raw || '')
+      .replace(/\s+[—–]\s+/g, ', ')
+      .replace(/\bsp3\b|sp³/g, 's p 3').replace(/\bsp2\b|sp²/g, 's p 2').replace(/\bsp\b/g, 's p')
+      .replace(/\bpKa\b/g, 'p K a').replace(/\bWBCHSE\b/g, 'W B C H S E').replace(/\bWBJEE\b/g, 'W B J E E')
+      .replace(/\bIUPAC\b/g, 'I U P A C').replace(/\bDBE\b/g, 'D B E').replace(/\bNa2C2\b/g, 'sodium carbide')
+      .replace(/C≡C/g, 'carbon triple bond carbon').replace(/C=C/g, 'carbon double bond carbon')
+      .replace(/kcal\/mol/g, 'kilocalories per mole').replace(/kJ\/mol/g, 'kilojoules per mole');
+  }
+
+  function stopSpeech() {
+    isSpeaking = false;
+    if (BRIDGE) { try { BRIDGE.stopSpeak(); } catch (e) {} }
+    else if ('speechSynthesis' in window) { try { window.speechSynthesis.cancel(); } catch (e) {} }
+  }
+
+  function speakCurrentScene() {
+    stopSpeech();
+    if (!state.voiceOn || !state.playing) return;
+    const s = currentSession();
+    if (!s) return;
+    const si = currentSceneIdx();
+    const sc = s.scenes[si];
+    if (!sc || !sc.narration) return;
+    const clean = naturalize(sc.narration);
+    if (BRIDGE) {
+      isSpeaking = true;
+      BRIDGE.speak(s.id, si, clean, state.speed);
+    } else if ('speechSynthesis' in window) {
+      const u = new SpeechSynthesisUtterance(clean);
+      u.rate = state.speed; u.pitch = 1.0;
+      isSpeaking = true;
+      u.onend = () => { isSpeaking = false; };
+      window.speechSynthesis.speak(u);
+    }
+  }
+
+  function applyCoursePack(pack, labelName) {
+    COURSE = pack;
+    DATA = pack.sessions || [];
+    state.courseId = pack.course_id || 'course';
+    loadProgress(state.courseId);
+    if (state.sessionIdx >= DATA.length) state.sessionIdx = 0;
+    $('courseTitleTop').textContent = pack.title || 'Coursera Tutor';
+    $('courseSubTop').textContent = pack.subtitle || (DATA.length + ' interactive sessions');
+    refreshCourseSwitcher();
+    loadSession(state.sessionIdx, false);
+    if (labelName) showToast('Loaded: ' + labelName);
+  }
+
+  function refreshCourseSwitcher() {
+    const sel = $('courseSwitcher');
+    if (!sel || !BRIDGE) return;
+    try {
+      const files = JSON.parse(BRIDGE.listCourses() || '[]');
+      sel.innerHTML = '';
+      files.forEach(fn => {
+        const opt = document.createElement('option');
+        opt.value = fn;
+        opt.textContent = fn.replace('.course.json', '');
+        sel.appendChild(opt);
+      });
+    } catch (e) {}
+  }
+
+  function populateAndroidVoices() {
+    const sel = $('voiceSelect');
+    if (!sel || !BRIDGE) return;
+    try {
+      const list = JSON.parse(BRIDGE.listAndroidVoices() || '[]');
+      sel.innerHTML = '<option value="">🎙 Android Normal Voice</option>';
+      list.forEach(v => {
+        const opt = document.createElement('option');
+        opt.value = v.name;
+        opt.textContent = v.label;
+        sel.appendChild(opt);
+      });
+      if (state.voiceName) {
+        sel.value = state.voiceName;
+        BRIDGE.setAndroidVoice(state.voiceName);
+      }
+    } catch (e) {}
+  }
+
+  function refreshAsrStatusUI() {
+    if (!BRIDGE) return;
+    try {
+      const st = JSON.parse(BRIDGE.getAsrStatus() || '{}');
+      const box = $('asrInfoBox');
+      if (box) {
+        box.innerHTML = `
+          <div><strong>TinyASR Model:</strong> ${st.tzfName} (${st.tzfSizeMb} MiB) ${st.tzfPresent ? '✅' : '❌ Tap Import'}</div>
+          <div><strong>Silero VAD:</strong> ${st.vadPresent ? '✅ Ready (~1.8 MiB)' : '❌ Missing silero_vad.onnx'}</div>
+          <div><strong>Voice Output:</strong> Native Android Human TTS (pitch 1.0) + Offline MP3 support ✅</div>`;
+      }
+      const btn = $('btnMic');
+      if (btn) {
+        btn.classList.toggle('active', !!st.listening);
+        btn.textContent = st.listening ? '🔴 Mic: LIVE' : '🎙 Mic';
+      }
+    } catch (e) {}
+  }
+
+  function renderSidebar(filterText = '') {
+    const container = $('curriculum');
+    container.innerHTML = '';
+    const q = filterText.trim().toLowerCase();
+    const hours = {};
+    DATA.forEach((s, idx) => {
+      if (q && !(s.title.toLowerCase().includes(q) || s.section.toLowerCase().includes(q) || s.id.toLowerCase().includes(q))) return;
+      if (!hours[s.hour]) hours[s.hour] = { title: s.hourTitle || ('Module ' + s.hour), items: [] };
+      hours[s.hour].items.push({ s, idx });
+    });
+    Object.keys(hours).forEach(h => {
+      const grp = document.createElement('div');
+      grp.className = 'hour-group';
+      const doneInH = hours[h].items.filter(x => state.completed[x.s.id]).length;
+      const head = document.createElement('div');
+      head.className = 'hour-header';
+      head.innerHTML = `<span>Hour ${h}: ${hours[h].title}</span><span class="h-meta">${doneInH}/${hours[h].items.length}</span>`;
+      head.onclick = () => grp.classList.toggle('collapsed');
+      grp.appendChild(head);
+      const list = document.createElement('div');
+      list.className = 'session-list';
+      hours[h].items.forEach(({ s, idx }) => {
+        const el = document.createElement('div');
+        el.className = 'session-item' + (idx === state.sessionIdx ? ' active' : '') + (state.completed[s.id] ? ' done' : '');
+        el.innerHTML = `<div class="s-check">✓</div><div><div class="s-title">${s.id} · ${s.title}</div><div class="s-sub">§${s.section} · ${s.pages}</div></div><div class="s-dur">${s.duration}</div>`;
+        el.onclick = () => {
+          loadSession(idx, true);
+          if (window.innerWidth <= 920) $('layout').classList.add('sidebar-hidden');
+        };
+        list.appendChild(el);
+      });
+      grp.appendChild(list);
+      container.appendChild(grp);
+    });
+    const done = Object.keys(state.completed).filter(k => state.completed[k]).length;
+    const pct = DATA.length ? Math.round((done / DATA.length) * 100) : 0;
+    $('progText').textContent = `${done}/${DATA.length} (${pct}%)`;
+    $('progFill').style.width = pct + '%';
+  }
+
+  function loadSession(idx, autoPlay = false) {
+    if (!DATA.length) return;
+    state.sessionIdx = Math.max(0, Math.min(DATA.length - 1, idx));
+    state.virtualTime = 0;
+    state.playing = autoPlay;
+    state.quizTriggered = {};
+    lastSpokenScene = -1;
+    stopSpeech();
+    $('quizOverlay').classList.remove('open');
+    dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+    saveProgress();
+
+    const s = currentSession();
+    $('crumb').textContent = `HOUR ${s.hour}  ·  ${(s.hourTitle || '').toUpperCase()}  ·  §${s.section}`;
+    $('sessionTitle').textContent = `${s.id}: ${s.title}`;
+    $('badgeSec').textContent = `§${s.section}`;
+    $('badgePages').textContent = s.pages || '';
+    $('btnMarkDone').textContent = state.completed[s.id] ? '✓ Done' : 'Mark Done';
+    $('btnPlay').textContent = state.playing ? '⏸ Pause' : '▶ Play';
+
+    const strip = $('sceneStrip');
+    strip.innerHTML = '';
+    s.scenes.forEach((sc, i) => {
+      const chip = document.createElement('button');
+      chip.className = 'scene-chip' + (i === 0 ? ' active' : '');
+      chip.innerHTML = `<div class="sc-top"><span>${sc.stamp} · ${sc.label}</span>${sc.quizIdx !== null ? '<span>★ Quiz</span>' : ''}</div><div class="sc-name">${sc.heading}</div>`;
+      chip.onclick = () => {
+        state.virtualTime = i * SCENE_VIRTUAL_SEC + 1;
+        lastSpokenScene = -1;
+        updateCaptionAndChips();
+        if (state.playing) speakCurrentScene();
+      };
+      strip.appendChild(chip);
+    });
+
+    const dictated = state.dictatedNotes[s.id] || '';
+    $('tabNotes').innerHTML = `
+      <div class="card">
+        <h3>Key Formula & Trap</h3>
+        <div class="formula-box">${s.formula}</div>
+        <div class="trap-box"><strong>⚡ Trap:</strong> ${s.trap}</div>
+      </div>
+      <div class="card">
+        <h3>Whiteboard Summary Notes</h3>
+        <ul class="notes-list">${(s.notes || []).map(n => `<li>${n}</li>`).join('')}</ul>
+      </div>
+      <div class="card">
+        <h3>🎙 TinyASR Voice-Dictated / Personal Notes</h3>
+        <textarea id="dictBox" style="width:100%;min-height:84px;background:#080c17;color:#e8eefc;border:1px solid #233052;border-radius:8px;padding:8px;font-size:13px;" placeholder="Speak with TinyASR Mic or type personal study notes here...">${dictated}</textarea>
+      </div>`;
+    $('dictBox').oninput = e => {
+      state.dictatedNotes[s.id] = e.target.value;
+      saveProgress();
+    };
+
+    renderExercisesTab(s);
+    renderSidebar($('searchBox').value);
+    updateCaptionAndChips();
+    if (state.playing) speakCurrentScene();
+  }
+
+  function renderExercisesTab(s) {
+    const wrap = $('tabQuiz');
+    wrap.innerHTML = '';
+    (s.quizzes || []).forEach((qz, qi) => {
+      const card = document.createElement('div');
+      card.className = 'q-card';
+      card.innerHTML = `<div class="q-num">EXERCISE ${qi + 1} · ${s.id}</div><div class="q-text">${qz.q}</div>`;
+      const fb = document.createElement('div');
+      fb.className = 'quiz-feedback';
+      qz.opts.forEach((opt, oi) => {
+        const btn = document.createElement('button');
+        btn.className = 'opt-btn';
+        btn.textContent = String.fromCharCode(65 + oi) + '.  ' + opt;
+        btn.onclick = () => {
+          card.querySelectorAll('.opt-btn').forEach((b, k) => {
+            b.disabled = true;
+            if (k === qz.ans) b.classList.add('correct');
+            else if (k === oi) b.classList.add('wrong');
+          });
+          fb.innerHTML = (oi === qz.ans ? '<strong style="color:var(--emerald)">✓ Correct!</strong> ' : '<strong style="color:var(--coral)">✗ Trap!</strong> ') + qz.exp;
+          fb.classList.add('show');
+          state.scores[`${s.id}_${qi}`] = (oi === qz.ans);
+          saveProgress();
+        };
+        card.appendChild(btn);
+      });
+      card.appendChild(fb);
+      wrap.appendChild(card);
+    });
+  }
+
+  function openInVideoQuiz(idx) {
+    const s = currentSession();
+    const qz = s && s.quizzes[idx || 0];
+    if (!qz) return;
+    state.playing = false;
+    $('btnPlay').textContent = '▶ Play';
+    stopSpeech();
+    $('modalQText').textContent = qz.q;
+    const optsWrap = $('modalOpts');
+    const fb = $('modalFeedback');
+    optsWrap.innerHTML = '';
+    fb.classList.remove('show');
+    qz.opts.forEach((opt, oi) => {
+      const b = document.createElement('button');
+      b.className = 'opt-btn';
+      b.textContent = String.fromCharCode(65 + oi) + '.  ' + opt;
+      b.onclick = () => {
+        optsWrap.querySelectorAll('.opt-btn').forEach((btn, k) => {
+          btn.disabled = true;
+          if (k === qz.ans) btn.classList.add('correct');
+          else if (k === oi) btn.classList.add('wrong');
+        });
+        fb.innerHTML = (oi === qz.ans ? '<strong style="color:var(--emerald)">✓ Spot on!</strong> ' : '<strong style="color:var(--coral)">✗ Watch that trap!</strong> ') + qz.exp;
+        fb.classList.add('show');
+      };
+      optsWrap.appendChild(b);
+    });
+    $('quizOverlay').classList.add('open');
+  }
+
+  function updateCaptionAndChips() {
+    const s = currentSession();
+    if (!s) return;
+    const si = currentSceneIdx();
+    const sc = s.scenes[si];
+    $('captionBar').textContent = sc ? sc.narration : '';
+    $('captionBar').classList.toggle('hidden', !state.captionsOn);
+    $('timeReadout').textContent = `${fmtTime(state.virtualTime)} / 15:00`;
+    $('timelineFill').style.width = ((state.virtualTime / 900) * 100) + '%';
+    $('sceneStrip').querySelectorAll('.scene-chip').forEach((c, i) => c.classList.toggle('active', i === si));
+  }
+
+  // Touch Chalk Drawing
+  let drawingNow = false;
+  function resizeDraw() {
+    const r = drawCanvas.getBoundingClientRect();
+    if (r.width && r.height && (drawCanvas.width !== Math.round(r.width) || drawCanvas.height !== Math.round(r.height))) {
+      drawCanvas.width = Math.round(r.width);
+      drawCanvas.height = Math.round(r.height);
+    }
+  }
+  drawCanvas.addEventListener('pointerdown', e => {
+    if (!state.drawMode) return;
+    resizeDraw(); drawingNow = true;
+    const r = drawCanvas.getBoundingClientRect();
+    dCtx.beginPath(); dCtx.moveTo(e.clientX - r.left, e.clientY - r.top);
+  });
+  drawCanvas.addEventListener('pointermove', e => {
+    if (!drawingNow || !state.drawMode) return;
+    const r = drawCanvas.getBoundingClientRect();
+    dCtx.strokeStyle = state.drawColor; dCtx.lineWidth = 3; dCtx.lineCap = 'round';
+    dCtx.lineTo(e.clientX - r.left, e.clientY - r.top); dCtx.stroke();
+  });
+  window.addEventListener('pointerup', () => { drawingNow = false; });
+
+  // Callbacks invoked from Android Kotlin (MainActivity.kt)
+  window.onTtsState = active => { isSpeaking = !!active; };
+  window.onVoicesReady = populateAndroidVoices;
+  window.onAppToast = showToast;
+  window.onAsrStatus = msg => {
+    const el = $('asrLiveLine');
+    if (el) el.textContent = msg;
+    showToast(msg);
+  };
+  window.onMicState = listening => {
+    const btn = $('btnMic');
+    if (btn) {
+      btn.classList.toggle('active', !!listening);
+      btn.textContent = listening ? '🔴 Mic: LIVE' : '🎙 Mic';
+    }
+  };
+  window.refreshAsrUi = refreshAsrStatusUI;
+  window.onCourseLoaded = (jsonStr, filename) => {
+    try { applyCoursePack(JSON.parse(jsonStr), filename); } catch (e) { showToast('Parse error: ' + e); }
+  };
+  window.onAsrResult = (commit, cmd) => {
+    if (commit) {
+      const s = currentSession();
+      if (s) {
+        state.dictatedNotes[s.id] = (state.dictatedNotes[s.id] ? state.dictatedNotes[s.id] + '\n' : '') + commit;
+        const box = $('dictBox');
+        if (box) box.value = state.dictatedNotes[s.id];
+        saveProgress();
+      }
+      showToast('🎙 Heard: "' + commit + '"');
+    }
+    if (cmd === 'play') { if (!state.playing) $('btnPlay').click(); }
+    else if (cmd === 'pause') { if (state.playing) $('btnPlay').click(); }
+    else if (cmd === 'next_scene') $('btnNextScene').click();
+    else if (cmd === 'prev_scene') $('btnPrevScene').click();
+    else if (cmd === 'next_session') $('btnNextSession').click();
+    else if (cmd === 'prev_session') $('btnPrevSession').click();
+    else if (cmd === 'toggle_chalk') $('btnDraw').click();
+    else if (cmd && cmd.startsWith('opt_')) {
+      const idx = parseInt(cmd.split('_')[1], 10);
+      const btns = $('modalOpts').querySelectorAll('.opt-btn');
+      if ($('quizOverlay').classList.contains('open') && btns[idx]) btns[idx].click();
+    }
+  };
+
+  function tick(now) {
+    const dt = Math.min(0.1, (now - lastFrame) / 1000);
+    lastFrame = now;
+    animTime += dt;
+    if (state.playing && DATA.length) {
+      const prevSi = currentSceneIdx();
+      let nextT = state.virtualTime + dt * VIRTUAL_RATE_1X * state.speed;
+      const sceneEnd = (prevSi + 1) * SCENE_VIRTUAL_SEC;
+      if (state.voiceOn && isSpeaking && nextT >= sceneEnd - 1) nextT = Math.max(state.virtualTime, sceneEnd - 1);
+      state.virtualTime = nextT;
+      if (state.virtualTime >= 700 && !state.quizTriggered['q0']) {
+        state.quizTriggered['q0'] = true;
+        openInVideoQuiz(0);
+      }
+      if (state.virtualTime >= 900) {
+        state.virtualTime = 900; state.playing = false;
+        $('btnPlay').textContent = '↻ Replay';
+        state.completed[currentSession().id] = true;
+        saveProgress(); renderSidebar($('searchBox').value);
+      }
+      const newSi = currentSceneIdx();
+      if (state.playing && (newSi !== prevSi || lastSpokenScene !== newSi)) {
+        lastSpokenScene = newSi; speakCurrentScene();
+      }
+      updateCaptionAndChips();
+    }
+    if (DATA.length) {
+      const si = currentSceneIdx();
+      const prog = (state.virtualTime - si * SCENE_VIRTUAL_SEC) / SCENE_VIRTUAL_SEC;
+      window.WhiteboardEngine.render(boardCanvas, currentSession(), si, prog, animTime);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // Wire Controls
+  $('btnToggleSidebar').onclick = () => $('layout').classList.toggle('sidebar-hidden');
+  $('searchBox').oninput = e => renderSidebar(e.target.value);
+  $('btnPlay').onclick = () => {
+    if (state.virtualTime >= 899) { state.virtualTime = 0; state.quizTriggered = {}; }
+    state.playing = !state.playing;
+    $('btnPlay').textContent = state.playing ? '⏸ Pause' : '▶ Play';
+    if (state.playing) speakCurrentScene(); else stopSpeech();
+  };
+  $('btnPrevScene').onclick = () => {
+    state.virtualTime = Math.max(0, currentSceneIdx() - 1) * SCENE_VIRTUAL_SEC + 1;
+    lastSpokenScene = -1; updateCaptionAndChips(); if (state.playing) speakCurrentScene();
+  };
+  $('btnNextScene').onclick = () => {
+    const maxI = currentSession() ? currentSession().scenes.length - 1 : 0;
+    state.virtualTime = Math.min(maxI, currentSceneIdx() + 1) * SCENE_VIRTUAL_SEC + 1;
+    lastSpokenScene = -1; updateCaptionAndChips(); if (state.playing) speakCurrentScene();
+  };
+  $('btnPrevSession').onclick = () => loadSession(state.sessionIdx - 1, false);
+  $('btnNextSession').onclick = () => loadSession(state.sessionIdx + 1, false);
+  $('speedSelect').onchange = e => {
+    state.speed = parseFloat(e.target.value) || 1.0;
+    if (state.playing && state.voiceOn) speakCurrentScene();
+  };
+  $('btnVoice').onclick = () => {
+    state.voiceOn = !state.voiceOn;
+    $('btnVoice').classList.toggle('active', state.voiceOn);
+    $('btnVoice').textContent = state.voiceOn ? '🔊 Voice: ON' : '🔇 Voice: OFF';
+    if (state.voiceOn && state.playing) speakCurrentScene(); else stopSpeech();
+  };
+  $('voiceSelect').onchange = e => {
+    state.voiceName = e.target.value || '';
+    saveProgress();
+    if (BRIDGE) BRIDGE.setAndroidVoice(state.voiceName);
+    if (state.voiceOn && state.playing) speakCurrentScene();
+  };
+  $('btnMic').onclick = () => { if (BRIDGE) BRIDGE.toggleMic(); else showToast('Run inside the Android APK for TinyASR mic.'); };
+  $('btnCC').onclick = () => { state.captionsOn = !state.captionsOn; $('btnCC').classList.toggle('active', state.captionsOn); updateCaptionAndChips(); };
+  $('btnDraw').onclick = () => {
+    state.drawMode = !state.drawMode;
+    $('btnDraw').classList.toggle('active', state.drawMode);
+    drawCanvas.classList.toggle('drawing', state.drawMode);
+    $('drawToolbar').classList.toggle('visible', state.drawMode);
+    if (state.drawMode) resizeDraw();
+  };
+  $('btnClearDraw').onclick = () => dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+  document.querySelectorAll('.swatch').forEach(sw => {
+    sw.onclick = () => {
+      document.querySelectorAll('.swatch').forEach(x => x.classList.remove('selected'));
+      sw.classList.add('selected'); state.drawColor = sw.dataset.color;
+    };
+  });
+  $('timelineWrap').onclick = e => {
+    const r = $('timelineTrack').getBoundingClientRect();
+    state.virtualTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 900;
+    lastSpokenScene = -1; updateCaptionAndChips(); if (state.playing) speakCurrentScene();
+  };
+  $('quizPin').onclick = e => { e.stopPropagation(); openInVideoQuiz(0); };
+  $('btnModalResume').onclick = () => { $('quizOverlay').classList.remove('open'); state.playing = true; $('btnPlay').textContent = '⏸ Pause'; speakCurrentScene(); };
+  $('btnModalClose').onclick = () => $('quizOverlay').classList.remove('open');
+  $('btnMarkDone').onclick = () => {
+    const id = currentSession().id;
+    state.completed[id] = !state.completed[id];
+    $('btnMarkDone').textContent = state.completed[id] ? '✓ Done' : 'Mark Done';
+    saveProgress(); renderSidebar($('searchBox').value);
+  };
+  $('btnLoadCourse').onclick = () => { if (BRIDGE) BRIDGE.openCoursePicker(); };
+  $('btnImportModel').onclick = () => { if (BRIDGE) BRIDGE.openModelPicker(); };
+  $('btnFetchUrl').onclick = () => {
+    const u = $('urlInput').value.trim();
+    if (u && BRIDGE) { showToast('Fetching via Rust...'); BRIDGE.fetchCourseFromUrl(u); }
+  };
+  $('courseSwitcher').onchange = e => {
+    if (BRIDGE && e.target.value) {
+      const txt = BRIDGE.readCourse(e.target.value);
+      applyCoursePack(JSON.parse(txt), e.target.value);
+    }
+  };
+  document.querySelectorAll('.tab-btn').forEach(tb => {
+    tb.onclick = () => {
+      document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach(x => x.classList.remove('active'));
+      tb.classList.add('active'); $(tb.dataset.tab).classList.add('active');
+    };
+  });
+
+  // Boot: load first local course pack from Android internal storage
+  if (window.innerWidth <= 920) $('layout').classList.add('sidebar-hidden');
+  if (BRIDGE) {
+    refreshCourseSwitcher();
+    refreshAsrStatusUI();
+    populateAndroidVoices();
+    const list = JSON.parse(BRIDGE.listCourses() || '[]');
+    if (list.length) {
+      applyCoursePack(JSON.parse(BRIDGE.readCourse(list[0])), '');
+    }
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
