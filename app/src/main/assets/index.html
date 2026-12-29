@@ -535,6 +535,15 @@ body {
             <button id="btnTestPiper" class="btn primary">▶ Test Piper Voice</button>
             <button id="btnImportVoice" class="btn">🎙 Swap Piper Voice (.tar.bz2)</button>
           </div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap;">
+            <label for="piperPauseSelect" style="font-size:12.5px;color:var(--muted);">Sentence pause</label>
+            <select id="piperPauseSelect" class="btn">
+              <option value="150">150 ms</option>
+              <option value="280" selected>280 ms</option>
+              <option value="450">450 ms</option>
+            </select>
+            <span id="piperCacheStats" style="font-size:12.5px;color:var(--muted);">Cache: 0 files · 0.00 MB</span>
+          </div>
           <p style="font-size:12.5px;color:var(--muted);margin-top:10px;">
             Default voice <strong>en_US-ryan-medium</strong> (clean, normal male tutor voice) is baked right inside this APK and runs 100% offline. You can swap to any other Piper <code>.tar.bz2</code> pack (such as <code>vits-piper-en_US-lessac-medium.tar.bz2</code>) anytime!
           </p>
@@ -1480,6 +1489,21 @@ body {
         ctx.fillStyle = C.text; ctx.font = 'bold 12px monospace'; ctx.fillText(v, rx + 28, y + 38);
       });
     }
+    else if (type === 'boss_arena') {
+      const ang = t * 0.9;
+      for (let k = 0; k < 6; k++) {
+        const a = ang + k * Math.PI / 3;
+        drawGlowCircle(ctx, cx + 82 * Math.cos(a), cy - 10 + 82 * Math.sin(a), 7, [C.cyan, C.emerald, C.amber, C.coral, C.violet, C.cyan][k]);
+      }
+      drawGlowCircle(ctx, cx, cy - 10, 46, 'rgba(88,196,221,0.18)');
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(cx, cy - 10, 48, 0, Math.PI * 2); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = C.amber; ctx.font = 'bold 20px monospace'; ctx.fillText('UNIT 4', cx, cy - 14);
+      ctx.fillStyle = C.emerald; ctx.font = 'bold 13px sans-serif'; ctx.fillText('100% READY', cx, cy + 10);
+      ctx.fillStyle = C.text; ctx.font = 'bold 12px monospace';
+      ctx.fillText('WBCHSE · WBJEE · JEE MAIN/ADV', cx, ry + 305);
+    }
     else {
       // Neutral course radar
       const ang = t * 0.9;
@@ -1807,6 +1831,10 @@ body {
     return Math.max(2.2, words / (2.55 * state.speed)) * 1000;
   }
 
+  function segmentPauseMs() {
+    return parseInt($('piperPauseSelect')?.value || '280', 10) || 280;
+  }
+
   function updateVirtualSegmentProgress(now = performance.now()) {
     const s = currentSession();
     const sc = s && s.scenes[state.sceneIdx];
@@ -1904,6 +1932,24 @@ body {
       } catch (e) {
         isSpeaking = false;
         scheduleSegmentAdvance(gen, 0);
+        return;
+      }
+      const next = state.segIdx + 1 < segs.length
+        ? { sceneIdx: state.sceneIdx, segIdx: state.segIdx + 1, segment: segs[state.segIdx + 1] }
+        : (() => {
+            const nextScene = s.scenes[state.sceneIdx + 1];
+            const nextSegments = nextScene ? getSceneSegments(nextScene) : [];
+            return nextSegments.length
+              ? { sceneIdx: state.sceneIdx + 1, segIdx: 0, segment: nextSegments[0] }
+              : null;
+          })();
+      if (next && typeof BRIDGE.prefetchNext === 'function') {
+        try {
+          BRIDGE.prefetchNext(state.courseId, s.id, next.sceneIdx, next.segIdx, next.segment.text, state.speed);
+          setTimeout(refreshPiperCacheStats, 1200);
+        } catch (e) {
+          showToast('Audio prefetch failed: ' + e);
+        }
       }
     } else if ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) {
       const utterance = new SpeechSynthesisUtterance(seg.text);
@@ -1915,10 +1961,10 @@ body {
         segStartMs = performance.now();
       };
       utterance.onend = () => {
-        if (gen === speakGen && sawSpeechStart) scheduleSegmentAdvance(gen);
+        if (gen === speakGen && sawSpeechStart) scheduleSegmentAdvance(gen, segmentPauseMs());
       };
       utterance.onerror = () => {
-        if (gen === speakGen && sawSpeechStart) scheduleSegmentAdvance(gen);
+        if (gen === speakGen && sawSpeechStart) scheduleSegmentAdvance(gen, segmentPauseMs());
       };
       window.speechSynthesis.speak(utterance);
     } else {
@@ -1987,7 +2033,19 @@ body {
           <div><strong>Rust Speech Pipeline:</strong> Physics and chemistry normalizer + low-latency sentence streaming ✅</div>
           <div><strong>Active Engine:</strong> ${info.backend === 'system' ? 'Android System TTS' : 'Piper VITS Neural AI (Human Voice)'}</div>`;
       }
+      refreshPiperCacheStats();
     } catch (e) {}
+  }
+
+  function refreshPiperCacheStats() {
+    const el = $('piperCacheStats');
+    if (!el || !BRIDGE || typeof BRIDGE.getPiperCacheStats !== 'function') return;
+    try {
+      const stats = JSON.parse(BRIDGE.getPiperCacheStats() || '{}');
+      el.textContent = `Cache: ${stats.files || 0} files · ${Number(stats.megabytes || 0).toFixed(2)} MB`;
+    } catch (e) {
+      el.textContent = 'Cache stats unavailable';
+    }
   }
 
   function renderSidebar(filterText = '') {
@@ -2261,8 +2319,19 @@ body {
       segAdvanceTimer = null;
     } else if (sawSpeechStart) {
       isSpeaking = false;
-      scheduleSegmentAdvance(gen);
+      scheduleSegmentAdvance(gen, segmentPauseMs());
+      setTimeout(refreshPiperCacheStats, 350);
     }
+  };
+  window.onAudioFocusLost = () => {
+    if (!state.playing) return;
+    updateVirtualSegmentProgress();
+    state.playing = false;
+    $('btnPlay').textContent = '▶ Play';
+    stopSpeech();
+    updateCaptionAndChips();
+    requestRedraw();
+    showToast('Playback paused because audio focus was lost.');
   };
   window.onAppToast = showToast;
   window.onPiperStatus = (msg, ready, modelName) => {
@@ -2361,6 +2430,12 @@ body {
   $('speedSelect').onchange = e => {
     state.speed = parseFloat(e.target.value) || 1.0;
     if (state.playing) speakCurrentScene();
+  };
+  $('piperPauseSelect').onchange = e => {
+    if (!BRIDGE || typeof BRIDGE.setPiperTuning !== 'function') return;
+    const pauseMs = parseInt(e.target.value, 10) || 280;
+    BRIDGE.setPiperTuning(2, pauseMs);
+    refreshPiperCacheStats();
   };
   $('btnVoice').onclick = () => {
     state.voiceOn = !state.voiceOn;

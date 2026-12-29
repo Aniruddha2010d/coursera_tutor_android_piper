@@ -10,8 +10,14 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -19,13 +25,30 @@ import java.util.concurrent.atomic.AtomicInteger
 class PiperEngine(
     private val context: Context,
     private val onStatus: (String) -> Unit,
-    private val onSpeakingChanged: (Boolean, Int) -> Unit
+    private val onSpeakingChanged: (Boolean, Int) -> Unit,
+    numThreads: Int = 2,
+    pauseMs: Long = 280L
 ) {
     private val initExecutor = Executors.newSingleThreadExecutor()
     private val speakExecutor = Executors.newSingleThreadExecutor()
+    private val prefetchExecutor = Executors.newSingleThreadExecutor()
+    private val synthesisLock = Any()
+    private val cacheLock = Any()
+    private val maxCacheBytes = 75L * 1024L * 1024L
+
+    @Volatile
+    var numThreads: Int = numThreads.coerceIn(1, 4)
+        private set
+
+    @Volatile
+    var pauseMs: Long = pauseMs.coerceIn(0L, 800L)
+        private set
 
     @Volatile
     private var tts: OfflineTts? = null
+
+    @Volatile
+    private var activeModelDir: File? = null
 
     @Volatile
     var ready: Boolean = false
@@ -68,9 +91,11 @@ class PiperEngine(
         initExecutor.execute {
             try {
                 stop()
-                tts?.release()
-                tts = null
-                ready = false
+                synchronized(synthesisLock) {
+                    tts?.release()
+                    tts = null
+                    ready = false
+                }
                 loadFromDirectory(dir)
             } catch (e: Exception) {
                 ready = false
@@ -105,19 +130,22 @@ class PiperEngine(
                     tokens = tokens.absolutePath,
                     dataDir = espeakDir.absolutePath
                 ),
-                numThreads = 2,
+                numThreads = numThreads,
                 debug = false,
                 provider = "cpu"
             )
         )
 
         tts = OfflineTts(assetManager = null, config = config)
+        activeModelDir = modelDir
         ready = true
         activeModelName = onnx.nameWithoutExtension
         onStatus("Piper Neural Ready: $activeModelName (${tts?.sampleRate() ?: 22050} Hz)")
     }
 
-    fun speak(rawText: String, speed: Float) {
+    fun speak(rawText: String, speed: Float) = speak(rawText, speed, "")
+
+    fun speak(rawText: String, speed: Float, subject: String) {
         val engine = tts ?: return
         val myToken = speechToken.incrementAndGet()
         stopRequested.set(false)
@@ -128,10 +156,8 @@ class PiperEngine(
             val sr = engine.sampleRate().coerceAtLeast(16000)
             val spd = speed.coerceIn(0.75f, 2.0f)
 
-            // Use our Rust core to normalize chemistry terms & split into fast streaming sentences
-            val sentencesJson = RustBridge.nativePreparePiperSentences(rawText)
-            val arr = JSONArray(sentencesJson)
-            if (arr.length() == 0) return@execute
+            val sentences = normalizedSentences(rawText, subject)
+            if (sentences.isEmpty()) return@execute
 
             val minBuf = AudioTrack.getMinBufferSize(
                 sr,
@@ -159,27 +185,44 @@ class PiperEngine(
 
             try {
                 track.play()
-                for (i in 0 until arr.length()) {
+                for ((index, sentence) in sentences.withIndex()) {
                     if (stopRequested.get() || myToken != speechToken.get()) break
-                    val sentence = arr.optString(i, "").trim()
                     if (sentence.isEmpty()) continue
-
-                    engine.generateWithCallback(
-                        text = sentence,
-                        sid = 0,
-                        speed = spd
-                    ) { samples: FloatArray ->
-                        if (stopRequested.get() || myToken != speechToken.get()) {
-                            0 // Abort generation immediately
-                        } else {
-                            if (samples.isNotEmpty()) {
-                                track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+                    val key = cacheKey(sentence, spd)
+                    val cached = readCache(key)
+                    if (cached != null) {
+                        writeSamples(track, cached)
+                    } else {
+                        val pcm = ByteArrayOutputStream()
+                        var cancelled = false
+                        synchronized(synthesisLock) {
+                            engine.generateWithCallback(
+                                text = sentence,
+                                sid = 0,
+                                speed = spd
+                            ) { samples: FloatArray ->
+                                if (stopRequested.get() || myToken != speechToken.get()) {
+                                    cancelled = true
+                                    0
+                                } else {
+                                    if (samples.isNotEmpty()) {
+                                        pcm.write(floatBytes(samples))
+                                        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+                                    }
+                                    1
+                                }
                             }
-                            1 // Continue
                         }
+                        if (!cancelled && myToken == speechToken.get()) writeCache(key, pcm.toByteArray())
+                    }
+                    if (index < sentences.lastIndex && pauseMs > 0L && myToken == speechToken.get()) {
+                        Thread.sleep(pauseMs)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (myToken == speechToken.get() && !stopRequested.get()) {
+                    onStatus("Piper playback failed: ${e.message}")
+                }
             } finally {
                 try {
                     if (!stopRequested.get() && myToken == speechToken.get()) {
@@ -195,6 +238,150 @@ class PiperEngine(
                     onSpeakingChanged(false, myToken)
                 }
             }
+        }
+    }
+
+    fun prefetch(rawText: String, speed: Float, subject: String = "") {
+        val engine = tts ?: return
+        val spd = speed.coerceIn(0.75f, 2.0f)
+        val sentences = normalizedSentences(rawText, subject)
+        if (sentences.isEmpty()) return
+        prefetchExecutor.execute {
+            for (sentence in sentences) {
+                if (Thread.currentThread().isInterrupted || !ready || tts !== engine) return@execute
+                val key = cacheKey(sentence, spd)
+                if (readCache(key) != null) continue
+                val pcm = ByteArrayOutputStream()
+                synchronized(synthesisLock) {
+                    if (Thread.currentThread().isInterrupted || tts !== engine) return@synchronized
+                    if (readCache(key) == null) {
+                        engine.generateWithCallback(
+                            text = sentence,
+                            sid = 0,
+                            speed = spd
+                        ) { samples: FloatArray ->
+                            if (Thread.currentThread().isInterrupted || tts !== engine) {
+                                0
+                            } else {
+                                if (samples.isNotEmpty()) pcm.write(floatBytes(samples))
+                                1
+                            }
+                        }
+                    }
+                }
+                if (pcm.size() > 0 && ready && tts === engine) writeCache(key, pcm.toByteArray())
+            }
+        }
+    }
+
+    fun setTuning(threads: Int, pause: Long) {
+        val nextThreads = threads.coerceIn(1, 4)
+        val threadsChanged = nextThreads != numThreads
+        numThreads = nextThreads
+        pauseMs = pause.coerceIn(0L, 800L)
+        val modelDir = activeModelDir
+        if (threadsChanged && ready && modelDir != null) reloadFromDirectoryAsync(modelDir)
+    }
+
+    fun cacheStatsJson(): String = synchronized(cacheLock) {
+        val files = cacheDirectory().listFiles()
+            ?.filter { it.isFile && it.extension == "pcm" }
+            .orEmpty()
+        val bytes = files.sumOf { it.length() }
+        JSONObject()
+            .put("files", files.size)
+            .put("megabytes", bytes.toDouble() / (1024.0 * 1024.0))
+            .toString()
+    }
+
+    fun clearCache() {
+        synchronized(cacheLock) {
+            val dir = cacheDirectory()
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile) file.delete()
+            }
+        }
+    }
+
+    private fun normalizedSentences(rawText: String, subject: String): List<String> {
+        return try {
+            val json = RustBridge.nativePreparePiperSentencesForSubject(rawText, subject)
+            val arr = JSONArray(json)
+            (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotEmpty() }
+        } catch (e: Exception) {
+            onStatus("Piper text normalization failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun cacheDirectory(): File = File(context.cacheDir, "piper_cache").apply { mkdirs() }
+
+    private fun cacheKey(sentence: String, speed: Float): String {
+        val speedRounded = String.format(Locale.US, "%.2f", speed)
+        val source = "$activeModelName\u001f$speedRounded\u001f$sentence"
+        return MessageDigest.getInstance("SHA-256")
+            .digest(source.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun cacheFile(key: String) = File(cacheDirectory(), "$key.pcm")
+
+    private fun readCache(key: String): FloatArray? = synchronized(cacheLock) {
+        val file = cacheFile(key)
+        if (!file.isFile || file.length() == 0L || file.length() % Float.SIZE_BYTES != 0L) return@synchronized null
+        val bytes = file.readBytes()
+        file.setLastModified(System.currentTimeMillis())
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        val samples = FloatArray(buffer.remaining())
+        buffer.get(samples)
+        samples
+    }
+
+    private fun writeCache(key: String, bytes: ByteArray) {
+        if (bytes.isEmpty() || bytes.size.toLong() > maxCacheBytes) return
+        synchronized(cacheLock) {
+            val target = cacheFile(key)
+            if (target.isFile && target.length() > 0L) return
+            val temporary = File(target.parentFile, "${target.name}.tmp")
+            try {
+                FileOutputStream(temporary).use { it.write(bytes) }
+                if (!temporary.renameTo(target)) {
+                    temporary.copyTo(target, overwrite = true)
+                    temporary.delete()
+                }
+                evictOldCacheFiles()
+            } catch (e: Exception) {
+                temporary.delete()
+                onStatus("Piper cache write failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun evictOldCacheFiles() {
+        val files = cacheDirectory().listFiles()
+            ?.filter { it.isFile && it.extension == "pcm" }
+            ?.sortedBy { it.lastModified() }
+            .orEmpty()
+        var total = files.sumOf { it.length() }
+        for (file in files) {
+            if (total <= maxCacheBytes) break
+            val size = file.length()
+            if (file.delete()) total -= size
+        }
+    }
+
+    private fun floatBytes(samples: FloatArray): ByteArray {
+        val bytes = ByteArray(samples.size * Float.SIZE_BYTES)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(samples)
+        return bytes
+    }
+
+    private fun writeSamples(track: AudioTrack, samples: FloatArray) {
+        var offset = 0
+        while (offset < samples.size) {
+            val count = minOf(4096, samples.size - offset)
+            track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
+            offset += count
         }
     }
 
@@ -219,9 +406,15 @@ class PiperEngine(
 
     fun release() {
         stop()
-        try { tts?.release() } catch (_: Exception) {}
-        tts = null
         ready = false
+        initExecutor.shutdownNow()
+        speakExecutor.shutdownNow()
+        prefetchExecutor.shutdownNow()
+        synchronized(synthesisLock) {
+            try { tts?.release() } catch (_: Exception) {}
+            tts = null
+            ready = false
+        }
     }
 
     private fun findOnnxFile(dir: File): File? {

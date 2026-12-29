@@ -3,9 +3,11 @@ use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use tar::Archive;
+use zip::ZipArchive;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoursePack {
@@ -17,6 +19,8 @@ pub struct CoursePack {
     pub subtitle: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default)]
+    pub subject: String,
     #[serde(default = "default_hours")]
     pub total_hours: u32,
     pub sessions: Vec<serde_json::Value>,
@@ -54,6 +58,7 @@ fn normalize_course_json(raw: &str) -> Result<String, String> {
             title: "Imported Course Pack".into(),
             subtitle: format!("{} interactive sessions", sessions.len()),
             author: "Plug-and-Play".into(),
+            subject: String::new(),
             total_hours: ((sessions.len() as u32) + 3) / 4,
             sessions,
         };
@@ -62,145 +67,234 @@ fn normalize_course_json(raw: &str) -> Result<String, String> {
     Err("Invalid .course.json format (expected CoursePack object or Session array).".into())
 }
 
-/// Converts chemistry formulas, symbols, and exam acronyms into clean spoken English for Piper VITS.
-fn normalize_for_piper(raw: &str) -> String {
-    let mut t = raw
-        .replace(" — ", ", ")
-        .replace(" – ", ", ")
-        .replace('—', ", ")
-        .replace('–', " to ");
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
 
-    let replacements: &[(&str, &str)] = &[
-        ("sp³", "s p 3"),
-        ("sp²", "s p 2"),
-        ("sp3", "s p 3"),
-        ("sp2", "s p 2"),
-        ("W_grav", "gravitational work"),
-        ("kg/m³", "kilograms per cubic meter"),
-        ("g/cm³", "grams per cubic centimeter"),
-        ("g/mol", "grams per mole"),
-        ("v_rms", "root mean square speed"),
-        ("v_max", "maximum speed"),
-        ("v_min", "minimum speed"),
-        ("v_rel", "relative speed"),
-        ("g_eff", "effective gravity"),
-        ("W_ext", "external work"),
-        ("M_enc", "enclosed mass"),
-        ("M_mol", "molar mass"),
-        ("r_min", "minimum distance"),
-        ("r_max", "maximum distance"),
-        ("m/s²", "meters per second squared"),
-        ("km/s", "kilometers per second"),
-        ("N/kg", "newtons per kilogram"),
-        ("J/kg", "joules per kilogram"),
-        ("v_e", "escape velocity"),
-        ("v_o", "orbital velocity"),
-        ("g_h", "gravity at altitude h"),
-        ("g_d", "gravity at depth d"),
-        ("R_s", "Schwarzschild radius"),
-        ("R_e", "Earth's radius"),
-        ("M_e", "Earth's mass"),
-        ("P_c", "central pressure"),
-        ("⁻¹¹", " to the minus 11"),
-        ("⁻³", " to the minus 3"),
-        ("⁻²", " to the minus 2"),
-        ("⁻¹", " to the minus 1"),
-        ("⁴", " to the fourth"),
-        ("²", " squared"),
-        ("³", " cubed"),
-        ("ω", " omega "),
-        ("λ", " lambda "),
-        ("ρ", " rho "),
-        ("θ", " theta "),
-        ("φ", " phi "),
-        ("τ", " torque "),
-        ("μ", " mu "),
-        ("∞", " infinity "),
-        ("√", " square root of "),
-        ("∝", " is proportional to "),
-        ("∮", " closed surface integral of "),
-        ("∫", " integral of "),
-        ("∂", " partial "),
-        ("∇", " gradient of "),
-        ("pKa", "p K a"),
-        ("pKb", "p K b"),
-        ("SN1", "S N 1"),
-        ("SN2", "S N 2"),
-        ("WBCHSE", "W B C H S E"),
-        ("WBJEE", "W B J E E"),
-        ("IUPAC", "I U P A C"),
-        ("DBE", "D B E"),
-        ("IHD", "I H D"),
-        ("TLC", "T L C"),
-        ("GOC", "G O C"),
-        ("THF", "T H F"),
-        ("STP", "S T P"),
-        ("HOTS", "higher order"),
-        ("Na2C2", "sodium carbide"),
-        ("CH2Cl2", "dichloromethane"),
-        ("CH3CHO", "acetaldehyde"),
-        ("CH3COOH", "acetic acid"),
-        ("HCOOH", "formic acid"),
-        ("HCHO", "formaldehyde"),
-        ("CHCl3", "chloroform"),
-        ("C6H5Cl", "chlorobenzene"),
-        ("AgNO3", "silver nitrate"),
-        ("HNO3", "nitric acid"),
-        ("H2SO4", "sulfuric acid"),
-        ("NaHCO3", "sodium bicarbonate"),
-        ("KOH", "potassium hydroxide"),
-        ("FeCl3", "ferric chloride"),
-        ("NaCN", "sodium cyanide"),
-        ("Na2S", "sodium sulfide"),
-        ("NaSCN", "sodium thiocyanate"),
-        ("BaSO4", "barium sulfate"),
-        ("Mg2P2O7", "magnesium pyrophosphate"),
-        ("CaCl2", "calcium chloride"),
-        ("CuO", "copper oxide"),
-        ("H2O", "water"),
-        ("CO2", "C O 2"),
-        ("NH3", "ammonia"),
-        ("HBr", "H B r"),
-        ("HCN", "H C N"),
-        ("BF3", "B F 3"),
-        ("AlCl3", "A l C l 3"),
-        ("SO3", "S O 3"),
-        ("CF3", "C F 3"),
-        ("CH3CN", "methyl cyanide"),
-        ("COOH", "carboxyl"),
-        ("C≡C", "carbon triple bond carbon"),
-        ("C=C", "carbon double bond carbon"),
-        ("C=O", "C double bond O"),
-        ("C=N", "C double bond N"),
-        ("N=N", "N double bond N"),
-        ("C-C", "carbon carbon"),
-        ("C-H", "carbon hydrogen"),
-        ("C-Cl", "carbon chlorine"),
-        ("kcal/mol", "kilocalories per mole"),
-        ("kJ/mol", "kilojoules per mole"),
-        ("g/100 mL", "grams per hundred milliliters"),
-        ("α-H", "alpha hydrogen"),
-        ("alpha-H", "alpha hydrogen"),
-        ("ΔH", "delta H"),
-        ("σ", "sigma"),
-        ("π", "pi"),
-        ("→", " gives "),
-        ("⇒", " implies "),
-        ("⇌", " in equilibrium with "),
-        ("≥", " greater than or equal to "),
-        ("≤", " less than or equal to "),
-        ("≠", " not equal to "),
-        ("≈", " approximately "),
-        ("°", " degrees "),
-        ("Å", " Angstroms"),
-    ];
+fn replace_word_token(input: &str, from: &str, to: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut copied_until = 0;
+    for (start, _) in input.match_indices(from) {
+        let end = start + from.len();
+        let before = input[..start].chars().next_back();
+        let after = input[end..].chars().next();
+        let starts_word = from.chars().next().is_some_and(is_word_char);
+        let ends_word = from.chars().next_back().is_some_and(is_word_char);
+        if (starts_word && before.is_some_and(is_word_char))
+            || (ends_word && after.is_some_and(is_word_char))
+        {
+            continue;
+        }
+        output.push_str(&input[copied_until..start]);
+        output.push_str(to);
+        copied_until = end;
+    }
+    output.push_str(&input[copied_until..]);
+    output
+}
 
-    for (from, to) in replacements {
-        t = t.replace(from, to);
+fn normalize_dashes(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    for (index, ch) in chars.iter().enumerate() {
+        match ch {
+            '—' => {
+                while out.chars().next_back().is_some_and(char::is_whitespace) {
+                    out.pop();
+                }
+                out.push_str(", ");
+            }
+            '–' => {
+                let before = index.checked_sub(1).and_then(|i| chars.get(i));
+                let after = chars.get(index + 1);
+                if before.is_some_and(|c| !c.is_whitespace())
+                    && after.is_some_and(|c| !c.is_whitespace())
+                {
+                    out.push_str(" to ");
+                } else {
+                    out.push_str(" minus ");
+                }
+            }
+            _ => out.push(*ch),
+        }
+    }
+    out
+}
+
+/// Converts subject-specific formulas, symbols, and acronyms into clean spoken English.
+pub fn normalize_for_piper_with_subject(raw: &str, subject: &str) -> String {
+    let subject = subject.to_ascii_lowercase();
+    let use_chemistry = subject.is_empty() || subject.contains("chem");
+    let use_physics = subject.is_empty() || subject.contains("phys");
+    let mut text = normalize_dashes(raw);
+
+    if use_chemistry {
+        let replacements = [
+            ("sp³", "s p 3"),
+            ("sp²", "s p 2"),
+            ("sp3", "s p 3"),
+            ("sp2", "s p 2"),
+            ("CH3COOH", "acetic acid"),
+            ("Mg2P2O7", "magnesium pyrophosphate"),
+            ("g/100 mL", "grams per hundred milliliters"),
+            ("NaHCO3", "sodium bicarbonate"),
+            ("NaSCN", "sodium thiocyanate"),
+            ("C6H5Cl", "chlorobenzene"),
+            ("CH2Cl2", "dichloromethane"),
+            ("CH3CHO", "acetaldehyde"),
+            ("CH3CN", "methyl cyanide"),
+            ("H2SO4", "sulfuric acid"),
+            ("Na2C2", "sodium carbide"),
+            ("AgNO3", "silver nitrate"),
+            ("kcal/mol", "kilocalories per mole"),
+            ("kJ/mol", "kilojoules per mole"),
+            ("C≡C", "carbon triple bond carbon"),
+            ("alpha-H", "alpha hydrogen"),
+            ("FeCl3", "ferric chloride"),
+            ("BaSO4", "barium sulfate"),
+            ("CHCl3", "chloroform"),
+            ("HCOOH", "formic acid"),
+            ("HNO3", "nitric acid"),
+            ("Na2S", "sodium sulfide"),
+            ("CaCl2", "calcium chloride"),
+            ("C-Cl", "carbon chlorine"),
+            ("COOH", "carboxyl"),
+            ("AlCl3", "A l C l 3"),
+            ("C=C", "carbon double bond carbon"),
+            ("C=O", "C double bond O"),
+            ("C=N", "C double bond N"),
+            ("N=N", "N double bond N"),
+            ("NaCN", "sodium cyanide"),
+            ("HCHO", "formaldehyde"),
+            ("H2O", "water"),
+            ("CO2", "C O 2"),
+            ("NH3", "ammonia"),
+            ("BF3", "B F 3"),
+            ("HBr", "H B r"),
+            ("HCN", "H C N"),
+            ("CF3", "C F 3"),
+            ("CuO", "copper oxide"),
+            ("SO3", "S O 3"),
+            ("C-C", "carbon carbon"),
+            ("C-H", "carbon hydrogen"),
+            ("pKa", "p K a"),
+            ("pKb", "p K b"),
+            ("SN1", "S N 1"),
+            ("SN2", "S N 2"),
+            ("WBCHSE", "W B C H S E"),
+            ("WBJEE", "W B J E E"),
+            ("IUPAC", "I U P A C"),
+            ("DBE", "D B E"),
+            ("IHD", "I H D"),
+            ("TLC", "T L C"),
+            ("GOC", "G O C"),
+            ("THF", "T H F"),
+            ("STP", "S T P"),
+            ("HOTS", "higher order"),
+            ("KOH", "potassium hydroxide"),
+            ("σ", "sigma"),
+            ("π", "pi"),
+            ("α-H", "alpha hydrogen"),
+            ("ΔH", "delta H"),
+            ("→", " gives "),
+            ("⇒", " implies "),
+            ("⇌", " in equilibrium with "),
+            ("≥", " greater than or equal to "),
+            ("≤", " less than or equal to "),
+            ("≠", " not equal to "),
+            ("≈", " approximately "),
+            ("°", " degrees "),
+            ("Å", " Angstroms"),
+        ];
+        let mut replacements = replacements.to_vec();
+        replacements.sort_by_key(|(from, _)| std::cmp::Reverse(from.chars().count()));
+        for (from, to) in replacements {
+            text = replace_word_token(&text, from, to);
+        }
     }
 
-    // Collapse repeated whitespace
-    t.split_whitespace().collect::<Vec<_>>().join(" ")
+    if use_physics {
+        let replacements = [
+            ("kg/m³", "kilograms per cubic meter"),
+            ("g/cm³", "grams per cubic centimeter"),
+            ("m/s²", "meters per second squared"),
+            ("km/s", "kilometers per second"),
+            ("N/kg", "newtons per kilogram"),
+            ("J/kg", "joules per kilogram"),
+            ("g/mol", "grams per mole"),
+            ("v_rms", "root mean square speed"),
+            ("v_max", "maximum speed"),
+            ("v_min", "minimum speed"),
+            ("v_rel", "relative speed"),
+            ("W_grav", "gravitational work"),
+            ("M_enc", "enclosed mass"),
+            ("M_mol", "molar mass"),
+            ("r_min", "minimum distance"),
+            ("r_max", "maximum distance"),
+            ("g_eff", "effective gravity"),
+            ("W_ext", "external work"),
+            ("v_e", "escape velocity"),
+            ("v_o", "orbital velocity"),
+            ("g_h", "gravity at altitude h"),
+            ("g_d", "gravity at depth d"),
+            ("R_s", "Schwarzschild radius"),
+            ("R_e", "Earth's radius"),
+            ("M_e", "Earth's mass"),
+            ("P_c", "central pressure"),
+            ("⁻¹¹", " to the minus 11"),
+            ("⁻³", " to the minus 3"),
+            ("⁻²", " to the minus 2"),
+            ("⁻¹", " to the minus 1"),
+            ("⁴", " to the fourth"),
+            ("²", " squared"),
+            ("³", " cubed"),
+            ("ω", " omega "),
+            ("λ", " lambda "),
+            ("ρ", " rho "),
+            ("θ", " theta "),
+            ("φ", " phi "),
+            ("τ", " torque "),
+            ("μ", " mu "),
+            ("∞", " infinity "),
+            ("√", " square root of "),
+            ("∝", " is proportional to "),
+            ("∮", " closed surface integral of "),
+            ("∫", " integral of "),
+            ("∂", " partial "),
+            ("∇", " gradient of "),
+        ];
+        let mut replacements = replacements.to_vec();
+        replacements.sort_by_key(|(from, _)| std::cmp::Reverse(from.chars().count()));
+        for (from, to) in replacements {
+            text = replace_word_token(&text, from, to);
+        }
+    }
+
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn normalize_for_piper(raw: &str) -> String {
+    normalize_for_piper_with_subject(raw, "")
+}
+
+fn safe_zip_entry_path(name: &str) -> Result<PathBuf, String> {
+    let portable_name = name.replace('\\', "/");
+    let path = Path::new(&portable_name);
+    let bytes = portable_name.as_bytes();
+    let has_drive_prefix = bytes.get(1).is_some_and(|colon| *colon == b':')
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic);
+    if portable_name.starts_with('/')
+        || has_drive_prefix
+        || path.components().any(|part| {
+            matches!(
+                part,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!("Unsafe ZIP entry path: {name}"));
+    }
+    Ok(path.to_path_buf())
 }
 
 /// Splits long tutor scripts into natural sentences so Piper begins playing immediately.
@@ -240,6 +334,24 @@ pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativePreparePiperSent
         serde_json::to_string(&sentences).unwrap_or_else(|_| "[]".into())
     });
     let out = res.unwrap_or_else(|_| "[]".into());
+    to_jstring(&env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativePreparePiperSentencesForSubject(
+    mut env: JNIEnv,
+    _cls: JClass,
+    raw_text: JString,
+    subject: JString,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let raw = get_str(&mut env, raw_text)?;
+        let subject = get_str(&mut env, subject)?;
+        let clean = normalize_for_piper_with_subject(&raw, &subject);
+        let sentences = split_sentences(&clean);
+        serde_json::to_string(&sentences).map_err(|e| e.to_string())
+    })();
+    let out = res.unwrap_or_else(|e| serde_json::json!({"error": e}).to_string());
     to_jstring(&env, &out)
 }
 
@@ -289,9 +401,81 @@ pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeFetchCourseUrl(
     to_jstring(&env, &out)
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeExtractCourseZip(
+    mut env: JNIEnv,
+    _cls: JClass,
+    zip_path: JString,
+    dest_dir: JString,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let source = get_str(&mut env, zip_path)?;
+        let destination = get_str(&mut env, dest_dir)?;
+        let destination = PathBuf::from(destination);
+        fs::create_dir_all(&destination).map_err(|e| format!("Create destination failed: {e}"))?;
+        let archive_file = File::open(source).map_err(|e| format!("Open ZIP failed: {e}"))?;
+        let mut archive = ZipArchive::new(archive_file).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+        let mut first_valid: Option<(String, String)> = None;
+
+        for index in 0..archive.len() {
+            let mut entry = archive
+                .by_index(index)
+                .map_err(|e| format!("Read ZIP entry failed: {e}"))?;
+            let entry_name = entry.name().to_owned();
+            let path = safe_zip_entry_path(&entry_name)?;
+            let portable_name = entry_name.replace('\\', "/");
+            if entry.is_dir() {
+                fs::create_dir_all(destination.join(path))
+                    .map_err(|e| format!("Create ZIP directory failed: {e}"))?;
+                continue;
+            }
+
+            let output_path = destination.join(path);
+            if !output_path.starts_with(&destination) {
+                return Err(format!("Unsafe ZIP entry path: {entry_name}"));
+            }
+            if let Some(parent) = output_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Create ZIP parent directory failed: {e}"))?;
+            }
+            let mut contents = Vec::new();
+            entry
+                .read_to_end(&mut contents)
+                .map_err(|e| format!("Read ZIP file failed: {e}"))?;
+            let mut output =
+                File::create(&output_path).map_err(|e| format!("Create extracted file failed: {e}"))?;
+            output
+                .write_all(&contents)
+                .map_err(|e| format!("Write extracted file failed: {e}"))?;
+
+            if first_valid.is_none() && portable_name.to_ascii_lowercase().ends_with(".json") {
+                if let Ok(raw_json) = std::str::from_utf8(&contents) {
+                    if let Ok(course_json) = normalize_course_json(raw_json) {
+                        first_valid = Some((course_json, entry_name));
+                    }
+                }
+            }
+        }
+
+        let (course_json, entry_name) = first_valid
+            .ok_or_else(|| "ZIP archive contains no valid course JSON file.".to_owned())?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "course_json": course_json,
+            "entry_name": entry_name
+        })
+        .to_string())
+    })();
+
+    match res {
+        Ok(json) => to_jstring(&env, &json),
+        Err(error) => to_jstring(&env, &serde_json::json!({"ok": false, "error": error}).to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::normalize_for_piper;
+    use super::{normalize_for_piper, normalize_for_piper_with_subject, safe_zip_entry_path};
 
     #[test]
     fn normalizes_physics_units_before_superscript_symbols() {
@@ -310,6 +494,36 @@ mod tests {
         assert!(clean.contains("Earth's radius"));
         assert!(clean.contains("torque"));
         assert!(clean.contains("gradient of"));
+    }
+
+    #[test]
+    fn normalizes_by_subject_without_replacing_ordinary_words() {
+        let physics = normalize_for_piper_with_subject(
+            "The escape is not v_e unless v_e is a formula; v_escape remains text.",
+            "physics",
+        );
+        assert!(physics.contains("escape velocity is a formula"));
+        assert!(physics.contains("v_escape remains text"));
+        assert!(physics.contains("The escape is not"));
+
+        let chemistry = normalize_for_piper_with_subject("sp³ and H2O", "chemistry");
+        assert!(chemistry.contains("s p 3 and water"));
+        assert_eq!(
+            normalize_for_piper_with_subject("sp³ and H2O", "physics"),
+            "sp³ and H2O"
+        );
+    }
+
+    #[test]
+    fn converts_dashes_and_rejects_unsafe_zip_paths() {
+        let clean = normalize_for_piper_with_subject("1–2 and A–B, x – y — next", "physics");
+        assert_eq!(clean, "1 to 2 and A to B, x minus y, next");
+        assert!(safe_zip_entry_path("pack/course.json").is_ok());
+        assert!(safe_zip_entry_path("../escape.json").is_err());
+        assert!(safe_zip_entry_path("folder/../../escape.json").is_err());
+        assert!(safe_zip_entry_path("/absolute.json").is_err());
+        assert!(safe_zip_entry_path(r"C:\\escape.json").is_err());
+        assert!(safe_zip_entry_path(r"folder\\..\\escape.json").is_err());
     }
 }
 

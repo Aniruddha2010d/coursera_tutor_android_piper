@@ -15,6 +15,7 @@ serde_json = "1.0"
 ureq = { version = "2.10", default-features = false, features = ["tls", "gzip"] }
 bzip2 = "0.4"
 tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3
