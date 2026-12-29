@@ -1,8 +1,8 @@
 [package]
 name = "coursera_core"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-description = "Native Android ARM64 Rust engine for Coursera Tutor: TinyASR offline speech recognition, .course.json validation & HTTPS fetching, gzip model unpacking"
+description = "Native Android ARM64 Rust engine for Coursera Tutor: Piper TTS chemistry speech normalizer, sentence chunker, .course.json validator & HTTPS fetcher, and .tar.bz2 Piper voice unpacker"
 
 [lib]
 name = "coursera_core"
@@ -12,9 +12,9 @@ crate-type = ["cdylib"]
 jni = "0.21"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-flate2 = "1.0"
 ureq = { version = "2.10", default-features = false, features = ["tls", "gzip"] }
-tinyasr = { git = "https://github.com/dkaraush/tinyasr" }
+bzip2 = "0.4"
+tar = "0.4"
 
 [profile.release]
 opt-level = 3

@@ -1,14 +1,11 @@
-use flate2::read::GzDecoder;
-use jni::objects::{JClass, JFloatArray, JString};
+use bzip2::read::BzDecoder;
+use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{Read, Write};
-use std::sync::{Mutex, OnceLock};
-
-static MODELS: OnceLock<tinyasr::Models> = OnceLock::new();
-static SESSION: OnceLock<Mutex<Option<tinyasr::Session<'static>>>> = OnceLock::new();
+use std::path::Path;
+use tar::Archive;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoursePack {
@@ -27,14 +24,6 @@ pub struct CoursePack {
 
 fn default_schema() -> u32 { 1 }
 fn default_hours() -> u32 { 10 }
-
-#[derive(Serialize)]
-struct AsrReply {
-    ok: bool,
-    commit: String,
-    command: String,
-    error: String,
-}
 
 fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
     env.new_string(s)
@@ -73,207 +62,137 @@ fn normalize_course_json(raw: &str) -> Result<String, String> {
     Err("Invalid .course.json format (expected CoursePack object or Session array).".into())
 }
 
-fn detect_voice_command(phrase: &str) -> &'static str {
-    let low = phrase.to_lowercase();
-    if low.contains("pause") || low.contains("stop") {
-        "pause"
-    } else if low.contains("play") || low.contains("resume") || low.contains("start") {
-        "play"
-    } else if low.contains("next session") || low.contains("next lesson") {
-        "next_session"
-    } else if low.contains("previous session") || low.contains("last lesson") {
-        "prev_session"
-    } else if low.contains("next") {
-        "next_scene"
-    } else if low.contains("previous") || low.contains("back") {
-        "prev_scene"
-    } else if low.contains("chalk") || low.contains("draw") {
-        "toggle_chalk"
-    } else if low.contains("option a") || low == "a" {
-        "opt_0"
-    } else if low.contains("option b") || low == "b" {
-        "opt_1"
-    } else if low.contains("option c") || low == "c" {
-        "opt_2"
-    } else if low.contains("option d") || low == "d" {
-        "opt_3"
-    } else {
-        ""
+/// Converts chemistry formulas, symbols, and exam acronyms into clean spoken English for Piper VITS.
+fn normalize_for_piper(raw: &str) -> String {
+    let mut t = raw
+        .replace(" — ", ", ")
+        .replace(" – ", ", ")
+        .replace('—', ", ")
+        .replace('–', " to ");
+
+    let replacements: &[(&str, &str)] = &[
+        ("sp³", "s p 3"),
+        ("sp²", "s p 2"),
+        ("sp3", "s p 3"),
+        ("sp2", "s p 2"),
+        ("pKa", "p K a"),
+        ("pKb", "p K b"),
+        ("SN1", "S N 1"),
+        ("SN2", "S N 2"),
+        ("WBCHSE", "W B C H S E"),
+        ("WBJEE", "W B J E E"),
+        ("IUPAC", "I U P A C"),
+        ("DBE", "D B E"),
+        ("IHD", "I H D"),
+        ("TLC", "T L C"),
+        ("GOC", "G O C"),
+        ("THF", "T H F"),
+        ("STP", "S T P"),
+        ("HOTS", "higher order"),
+        ("Na2C2", "sodium carbide"),
+        ("CH2Cl2", "dichloromethane"),
+        ("CH3CHO", "acetaldehyde"),
+        ("CH3COOH", "acetic acid"),
+        ("HCOOH", "formic acid"),
+        ("HCHO", "formaldehyde"),
+        ("CHCl3", "chloroform"),
+        ("C6H5Cl", "chlorobenzene"),
+        ("AgNO3", "silver nitrate"),
+        ("HNO3", "nitric acid"),
+        ("H2SO4", "sulfuric acid"),
+        ("NaHCO3", "sodium bicarbonate"),
+        ("KOH", "potassium hydroxide"),
+        ("FeCl3", "ferric chloride"),
+        ("NaCN", "sodium cyanide"),
+        ("Na2S", "sodium sulfide"),
+        ("NaSCN", "sodium thiocyanate"),
+        ("BaSO4", "barium sulfate"),
+        ("Mg2P2O7", "magnesium pyrophosphate"),
+        ("CaCl2", "calcium chloride"),
+        ("CuO", "copper oxide"),
+        ("H2O", "water"),
+        ("CO2", "C O 2"),
+        ("NH3", "ammonia"),
+        ("HBr", "H B r"),
+        ("HCN", "H C N"),
+        ("BF3", "B F 3"),
+        ("AlCl3", "A l C l 3"),
+        ("SO3", "S O 3"),
+        ("CF3", "C F 3"),
+        ("CH3CN", "methyl cyanide"),
+        ("COOH", "carboxyl"),
+        ("C≡C", "carbon triple bond carbon"),
+        ("C=C", "carbon double bond carbon"),
+        ("C=O", "C double bond O"),
+        ("C=N", "C double bond N"),
+        ("N=N", "N double bond N"),
+        ("C-C", "carbon carbon"),
+        ("C-H", "carbon hydrogen"),
+        ("C-Cl", "carbon chlorine"),
+        ("kcal/mol", "kilocalories per mole"),
+        ("kJ/mol", "kilojoules per mole"),
+        ("g/100 mL", "grams per hundred milliliters"),
+        ("α-H", "alpha hydrogen"),
+        ("alpha-H", "alpha hydrogen"),
+        ("ΔH", "delta H"),
+        ("σ", "sigma"),
+        ("π", "pi"),
+        ("→", " gives "),
+        ("⇒", " implies "),
+        ("⇌", " in equilibrium with "),
+        ("≥", " greater than or equal to "),
+        ("≤", " less than or equal to "),
+        ("≠", " not equal to "),
+        ("≈", " approximately "),
+        ("°", " degrees "),
+        ("Å", " Angstroms"),
+    ];
+
+    for (from, to) in replacements {
+        t = t.replace(from, to);
     }
+
+    // Collapse repeated whitespace
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn collect_commit_text(events: Vec<tinyasr::Event>) -> String {
-    let mut parts = Vec::new();
-    for ev in events {
-        if let tinyasr::Event::Commit(words) = ev {
-            let mut phrase = String::new();
-            for (i, w) in words.iter().enumerate() {
-                if i > 0 && !w.join {
-                    phrase.push(' ');
-                }
-                phrase.push_str(&w.text);
-            }
-            let trimmed = phrase.trim().to_string();
-            if !trimmed.is_empty() {
-                parts.push(trimmed);
-            }
+/// Splits long tutor scripts into natural sentences so Piper begins playing immediately.
+fn split_sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for i in 0..chars.len() {
+        let c = chars[i];
+        cur.push(c);
+        let is_end = c == '.' || c == '!' || c == '?';
+        let next_space = i + 1 >= chars.len() || chars[i + 1].is_whitespace();
+        if is_end && next_space && cur.trim().len() >= 12 {
+            out.push(cur.trim().to_string());
+            cur.clear();
         }
     }
-    parts.join(" ")
+    let rem = cur.trim();
+    if !rem.is_empty() {
+        out.push(rem.to_string());
+    }
+    if out.is_empty() && !text.trim().is_empty() {
+        out.push(text.trim().to_string());
+    }
+    out
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeDecompressGz(
+pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativePreparePiperSentences(
     mut env: JNIEnv,
     _cls: JClass,
-    src_path: JString,
-    dst_path: JString,
+    raw_text: JString,
 ) -> jstring {
-    let res = (|| -> Result<String, String> {
-        let src = get_str(&mut env, src_path)?;
-        let dst = get_str(&mut env, dst_path)?;
-        let fin = File::open(&src).map_err(|e| format!("Open {} failed: {}", src, e))?;
-        let mut dec = GzDecoder::new(fin);
-        let mut buf = Vec::new();
-        dec.read_to_end(&mut buf)
-            .map_err(|e| format!("Gzip decode failed: {}", e))?;
-        if dst.ends_with(".tzf") && (buf.len() < 4 || (&buf[0..4] != b"TZF3" && &buf[0..4] != b"TZF2")) {
-            return Err("Decompressed file does not have a valid TZF2/TZF3 TinyASR header.".into());
-        }
-        let mut fout = File::create(&dst).map_err(|e| format!("Create {} failed: {}", dst, e))?;
-        fout.write_all(&buf).map_err(|e| format!("Write failed: {}", e))?;
-        let mb = buf.len() as f64 / (1024.0 * 1024.0);
-        Ok(format!("{{\"ok\":true,\"size_mb\":{:.2}}}", mb))
-    })();
-
-    let out = match res {
-        Ok(s) => s,
-        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
-    };
-    to_jstring(&env, &out)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeInitAsr(
-    mut env: JNIEnv,
-    _cls: JClass,
-    asr_path: JString,
-    vad_path: JString,
-    lang: JString,
-) -> jstring {
-    let res = (|| -> Result<String, String> {
-        let asr_p = get_str(&mut env, asr_path)?;
-        let vad_p = get_str(&mut env, vad_path)?;
-        let lang_code = get_str(&mut env, lang).unwrap_or_else(|_| "en".into());
-
-        if MODELS.get().is_none() {
-            let asr_bytes = std::fs::read(&asr_p)
-                .map_err(|e| format!("Cannot read ASR model {}: {}", asr_p, e))?;
-            let vad_bytes = std::fs::read(&vad_p)
-                .map_err(|e| format!("Cannot read Silero VAD {}: {}", vad_p, e))?;
-            let loaded = tinyasr::Models::load(tinyasr::Files {
-                asr: &asr_bytes,
-                vad: &vad_bytes,
-            })
-            .map_err(|e| format!("TinyASR Models::load failed: {:?}", e))?;
-            let _ = MODELS.set(loaded);
-        }
-
-        let models = MODELS
-            .get()
-            .ok_or_else(|| "TinyASR models failed to initialize.".to_string())?;
-        let langs = [lang_code.as_str()];
-        let session = tinyasr::Session::new(models, &langs, Default::default());
-        let slot = SESSION.get_or_init(|| Mutex::new(None));
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(session);
-        }
-        Ok(serde_json::json!({
-            "ok": true,
-            "message": format!("TinyASR ARM64 engine ready (lang={})", lang_code)
-        })
-        .to_string())
-    })();
-
-    let out = match res {
-        Ok(s) => s,
-        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
-    };
-    to_jstring(&env, &out)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativePushPcm(
-    env: JNIEnv,
-    _cls: JClass,
-    pcm: JFloatArray,
-) -> jstring {
-    let reply = (|| -> Result<AsrReply, String> {
-        let len = env
-            .get_array_length(&pcm)
-            .map_err(|e| format!("JNI array len err: {}", e))? as usize;
-        let mut buf = vec![0.0f32; len];
-        env.get_float_array_region(&pcm, 0, &mut buf)
-            .map_err(|e| format!("JNI float copy err: {}", e))?;
-
-        let slot = SESSION
-            .get()
-            .ok_or_else(|| "TinyASR session not initialized.".to_string())?;
-        let mut guard = slot.lock().map_err(|_| "Session mutex poisoned.".to_string())?;
-        let session = guard
-            .as_mut()
-            .ok_or_else(|| "TinyASR session inactive.".to_string())?;
-
-        let events = session.push(&buf);
-        let commit = collect_commit_text(events);
-        let command = if commit.is_empty() {
-            ""
-        } else {
-            detect_voice_command(&commit)
-        };
-        Ok(AsrReply {
-            ok: true,
-            commit,
-            command: command.into(),
-            error: String::new(),
-        })
-    })();
-
-    let out = match reply {
-        Ok(r) => serde_json::to_string(&r).unwrap_or_else(|_| "{\"ok\":false}".into()),
-        Err(e) => serde_json::json!({ "ok": false, "commit": "", "command": "", "error": e }).to_string(),
-    };
-    to_jstring(&env, &out)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeFinishAsr(
-    env: JNIEnv,
-    _cls: JClass,
-) -> jstring {
-    let reply = (|| -> Result<AsrReply, String> {
-        let Some(slot) = SESSION.get() else {
-            return Ok(AsrReply { ok: true, commit: String::new(), command: String::new(), error: String::new() });
-        };
-        let mut guard = slot.lock().map_err(|_| "Mutex error".to_string())?;
-        let commit = if let Some(mut s) = guard.take() {
-            collect_commit_text(s.finish())
-        } else {
-            String::new()
-        };
-        let command = if commit.is_empty() { "" } else { detect_voice_command(&commit) };
-        Ok(AsrReply {
-            ok: true,
-            commit,
-            command: command.into(),
-            error: String::new(),
-        })
-    })();
-
-    let out = match reply {
-        Ok(r) => serde_json::to_string(&r).unwrap_or_else(|_| "{\"ok\":false}".into()),
-        Err(e) => serde_json::json!({ "ok": false, "commit": "", "command": "", "error": e }).to_string(),
-    };
+    let res = get_str(&mut env, raw_text).map(|s| {
+        let clean = normalize_for_piper(&s);
+        let sentences = split_sentences(&clean);
+        serde_json::to_string(&sentences).unwrap_or_else(|_| "[]".into())
+    });
+    let out = res.unwrap_or_else(|_| "[]".into());
     to_jstring(&env, &out)
 }
 
@@ -285,7 +204,11 @@ pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeValidateCourseJs
 ) -> jstring {
     let res = get_str(&mut env, raw_json).and_then(|s| normalize_course_json(&s));
     let out = match res {
-        Ok(valid) => serde_json::json!({ "ok": true, "course": serde_json::from_str::<serde_json::Value>(&valid).unwrap_or(serde_json::Value::Null) }).to_string(),
+        Ok(valid) => serde_json::json!({
+            "ok": true,
+            "course": serde_json::from_str::<serde_json::Value>(&valid).unwrap_or(serde_json::Value::Null)
+        })
+        .to_string(),
         Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
     };
     to_jstring(&env, &out)
@@ -309,7 +232,41 @@ pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeFetchCourseUrl(
     })();
 
     let out = match res {
-        Ok(valid) => serde_json::json!({ "ok": true, "course": serde_json::from_str::<serde_json::Value>(&valid).unwrap_or(serde_json::Value::Null) }).to_string(),
+        Ok(valid) => serde_json::json!({
+            "ok": true,
+            "course": serde_json::from_str::<serde_json::Value>(&valid).unwrap_or(serde_json::Value::Null)
+        })
+        .to_string(),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+    };
+    to_jstring(&env, &out)
+}
+
+/// Extracts a sherpa-onnx Piper voice archive (e.g. vits-piper-en_US-lessac-medium.tar.bz2)
+/// into `dest_dir` safely using native Rust.
+#[no_mangle]
+pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeExtractPiperTarBz2(
+    mut env: JNIEnv,
+    _cls: JClass,
+    tar_bz2_path: JString,
+    dest_dir: JString,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let src = get_str(&mut env, tar_bz2_path)?;
+        let dst = get_str(&mut env, dest_dir)?;
+        let file = File::open(&src).map_err(|e| format!("Open failed: {}", e))?;
+        let dec = BzDecoder::new(file);
+        let mut archive = Archive::new(dec);
+        let dst_path = Path::new(&dst);
+        std::fs::create_dir_all(dst_path).map_err(|e| format!("mkdir failed: {}", e))?;
+        archive
+            .unpack(dst_path)
+            .map_err(|e| format!("tar.bz2 unpack failed: {}", e))?;
+        Ok(serde_json::json!({ "ok": true, "dest": dst }).to_string())
+    })();
+
+    let out = match res {
+        Ok(s) => s,
         Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
     };
     to_jstring(&env, &out)

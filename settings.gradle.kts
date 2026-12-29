@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "CourseraTutorAndroid"
+rootProject.name = "CourseraTutorPiper"
 include(":app")

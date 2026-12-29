@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Coursera Tutor · Android Rust + TinyASR</title>
+  <title>Coursera Tutor · Android Rust + Piper Neural AI Voice</title>
   <style>
 
 :root {
@@ -408,10 +408,10 @@ body {
   <header class="topbar">
     <div class="brand">
       <button id="btnToggleSidebar" class="btn">☰</button>
-      <span class="brand-badge">RUST · ARM64</span>
+      <span class="brand-badge">RUST · PIPER AI</span>
       <div style="min-width:0">
         <div id="courseTitleTop" class="brand-title">Coursera Tutor</div>
-        <span id="courseSubTop" class="brand-sub">Offline Whiteboard + TinyASR</span>
+        <span id="courseSubTop" class="brand-sub">Offline Whiteboard + Piper Human Voice</span>
       </div>
     </div>
     <div class="top-actions">
@@ -463,7 +463,7 @@ body {
           <div id="captionBar" class="caption-bar"></div>
           <div id="quizOverlay" class="quiz-overlay">
             <div class="quiz-modal">
-              <div class="quiz-modal-tag">★ Coursera In-Video Checkpoint (Say "Option A/B/C/D" or Tap)</div>
+              <div class="quiz-modal-tag">★ Coursera In-Video Checkpoint</div>
               <h3 id="modalQText">Question</h3>
               <div id="modalOpts"></div>
               <div id="modalFeedback" class="quiz-feedback"></div>
@@ -500,9 +500,11 @@ body {
                 <option value="1.5">1.5x</option>
                 <option value="2">2.0x</option>
               </select>
-              <button id="btnVoice" class="btn">🔇 Voice: OFF</button>
-              <select id="voiceSelect" class="btn voice-select"><option value="">🎙 Android Normal Voice</option></select>
-              <button id="btnMic" class="btn amber">🎙 Mic</button>
+              <button id="btnVoice" class="btn active">🔊 Piper: ON</button>
+              <select id="voiceEngineSelect" class="btn voice-select">
+                <option value="piper" selected>🎙 Piper AI (Human)</option>
+                <option value="system">🔊 System TTS</option>
+              </select>
               <button id="btnCC" class="btn active">CC</button>
               <button id="btnDraw" class="btn amber">✏</button>
               <button id="btnPrevSession" class="btn">←</button>
@@ -515,23 +517,24 @@ body {
       <div id="sceneStrip" class="scene-strip"></div>
 
       <div class="tabs">
-        <button class="tab-btn active" data-tab="tabNotes">Notes &amp; Dictation</button>
+        <button class="tab-btn active" data-tab="tabNotes">Notes &amp; Formula</button>
         <button class="tab-btn" data-tab="tabQuiz">Exercises (3 Qs)</button>
-        <button class="tab-btn" data-tab="tabAi">TinyASR AI &amp; Models</button>
+        <button class="tab-btn" data-tab="tabAi">Piper AI Voice Engine</button>
       </div>
 
       <div id="tabNotes" class="tab-panel active"></div>
       <div id="tabQuiz" class="tab-panel"></div>
       <div id="tabAi" class="tab-panel">
         <div class="card">
-          <h3>Rust ARM64 TinyASR Engine (en-ru-uk.tzf.gz)</h3>
-          <div id="asrInfoBox" style="font-size:13.5px;line-height:1.7;margin-bottom:10px;"></div>
-          <div id="asrLiveLine" style="font-size:12.5px;color:var(--amber);margin-bottom:10px;"></div>
+          <h3>Offline Piper Neural Voice (Built-In Human Voice)</h3>
+          <div id="piperInfoBox" style="font-size:13.5px;line-height:1.7;margin-bottom:10px;"></div>
+          <div id="piperLiveLine" style="font-size:12.5px;color:var(--amber);margin-bottom:10px;"></div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <button id="btnImportModel" class="btn primary">🧠 Import en-ru-uk.tzf.gz</button>
+            <button id="btnTestPiper" class="btn primary">▶ Test Piper Voice</button>
+            <button id="btnImportVoice" class="btn">🎙 Swap Piper Voice (.tar.bz2)</button>
           </div>
           <p style="font-size:12.5px;color:var(--muted);margin-top:10px;">
-            Spoken commands when Mic is LIVE: <strong>"play"</strong>, <strong>"pause"</strong>, <strong>"next"</strong>, <strong>"previous"</strong>, <strong>"chalk"</strong>, <strong>"option A/B/C/D"</strong>. Any other sentence is saved into your session notes offline!
+            Default voice <strong>en_US-ryan-medium</strong> (clean, normal male tutor voice) is baked right inside this APK and runs 100% offline. You can swap to any other Piper <code>.tar.bz2</code> pack (such as <code>vits-piper-en_US-lessac-medium.tar.bz2</code>) anytime!
           </p>
         </div>
       </div>
@@ -1339,14 +1342,14 @@ body {
     virtualTime: 0,
     playing: false,
     speed: 1.0,
-    voiceOn: false,
-    voiceName: '',
+    voiceOn: true, // Piper Neural Voice ON by default!
+    voiceBackend: 'piper',
     captionsOn: true,
     drawMode: false,
     drawColor: '#f4b942',
     completed: {},
     scores: {},
-    dictatedNotes: {},
+    notesText: {},
     quizTriggered: {}
   };
 
@@ -1360,15 +1363,14 @@ body {
   const drawCanvas = $('drawCanvas');
   const dCtx = drawCanvas.getContext('2d');
 
-  function storageKey(cid) { return 'coursera_android_prog_' + cid; }
+  function storageKey(cid) { return 'coursera_piper_prog_' + cid; }
   function loadProgress(cid) {
     try {
       const s = JSON.parse(localStorage.getItem(storageKey(cid)) || '{}');
       state.completed = s.completed || {};
       state.scores = s.scores || {};
-      state.dictatedNotes = s.dictatedNotes || {};
+      state.notesText = s.notesText || {};
       state.sessionIdx = typeof s.sessionIdx === 'number' ? s.sessionIdx : 0;
-      state.voiceName = s.voiceName || '';
     } catch (e) {}
   }
   function saveProgress() {
@@ -1376,9 +1378,8 @@ body {
       localStorage.setItem(storageKey(state.courseId), JSON.stringify({
         completed: state.completed,
         scores: state.scores,
-        dictatedNotes: state.dictatedNotes,
-        sessionIdx: state.sessionIdx,
-        voiceName: state.voiceName
+        notesText: state.notesText,
+        sessionIdx: state.sessionIdx
       }));
     } catch (e) {}
   }
@@ -1403,20 +1404,9 @@ body {
     return Math.min(maxI, Math.floor(state.virtualTime / SCENE_VIRTUAL_SEC));
   }
 
-  function naturalize(raw) {
-    return String(raw || '')
-      .replace(/\s+[—–]\s+/g, ', ')
-      .replace(/\bsp3\b|sp³/g, 's p 3').replace(/\bsp2\b|sp²/g, 's p 2').replace(/\bsp\b/g, 's p')
-      .replace(/\bpKa\b/g, 'p K a').replace(/\bWBCHSE\b/g, 'W B C H S E').replace(/\bWBJEE\b/g, 'W B J E E')
-      .replace(/\bIUPAC\b/g, 'I U P A C').replace(/\bDBE\b/g, 'D B E').replace(/\bNa2C2\b/g, 'sodium carbide')
-      .replace(/C≡C/g, 'carbon triple bond carbon').replace(/C=C/g, 'carbon double bond carbon')
-      .replace(/kcal\/mol/g, 'kilocalories per mole').replace(/kJ\/mol/g, 'kilojoules per mole');
-  }
-
   function stopSpeech() {
     isSpeaking = false;
     if (BRIDGE) { try { BRIDGE.stopSpeak(); } catch (e) {} }
-    else if ('speechSynthesis' in window) { try { window.speechSynthesis.cancel(); } catch (e) {} }
   }
 
   function speakCurrentScene() {
@@ -1427,16 +1417,9 @@ body {
     const si = currentSceneIdx();
     const sc = s.scenes[si];
     if (!sc || !sc.narration) return;
-    const clean = naturalize(sc.narration);
     if (BRIDGE) {
       isSpeaking = true;
-      BRIDGE.speak(s.id, si, clean, state.speed);
-    } else if ('speechSynthesis' in window) {
-      const u = new SpeechSynthesisUtterance(clean);
-      u.rate = state.speed; u.pitch = 1.0;
-      isSpeaking = true;
-      u.onend = () => { isSpeaking = false; };
-      window.speechSynthesis.speak(u);
+      BRIDGE.speak(s.id, si, sc.narration, state.speed);
     }
   }
 
@@ -1447,7 +1430,7 @@ body {
     loadProgress(state.courseId);
     if (state.sessionIdx >= DATA.length) state.sessionIdx = 0;
     $('courseTitleTop').textContent = pack.title || 'Coursera Tutor';
-    $('courseSubTop').textContent = pack.subtitle || (DATA.length + ' interactive sessions');
+    $('courseSubTop').textContent = pack.subtitle || (DATA.length + ' sessions · Piper AI Voice');
     refreshCourseSwitcher();
     loadSession(state.sessionIdx, false);
     if (labelName) showToast('Loaded: ' + labelName);
@@ -1468,40 +1451,16 @@ body {
     } catch (e) {}
   }
 
-  function populateAndroidVoices() {
-    const sel = $('voiceSelect');
-    if (!sel || !BRIDGE) return;
-    try {
-      const list = JSON.parse(BRIDGE.listAndroidVoices() || '[]');
-      sel.innerHTML = '<option value="">🎙 Android Normal Voice</option>';
-      list.forEach(v => {
-        const opt = document.createElement('option');
-        opt.value = v.name;
-        opt.textContent = v.label;
-        sel.appendChild(opt);
-      });
-      if (state.voiceName) {
-        sel.value = state.voiceName;
-        BRIDGE.setAndroidVoice(state.voiceName);
-      }
-    } catch (e) {}
-  }
-
-  function refreshAsrStatusUI() {
+  function refreshPiperUi() {
     if (!BRIDGE) return;
     try {
-      const st = JSON.parse(BRIDGE.getAsrStatus() || '{}');
-      const box = $('asrInfoBox');
+      const info = JSON.parse(BRIDGE.getPiperInfo() || '{}');
+      const box = $('piperInfoBox');
       if (box) {
         box.innerHTML = `
-          <div><strong>TinyASR Model:</strong> ${st.tzfName} (${st.tzfSizeMb} MiB) ${st.tzfPresent ? '✅' : '❌ Tap Import'}</div>
-          <div><strong>Silero VAD:</strong> ${st.vadPresent ? '✅ Ready (~1.8 MiB)' : '❌ Missing silero_vad.onnx'}</div>
-          <div><strong>Voice Output:</strong> Native Android Human TTS (pitch 1.0) + Offline MP3 support ✅</div>`;
-      }
-      const btn = $('btnMic');
-      if (btn) {
-        btn.classList.toggle('active', !!st.listening);
-        btn.textContent = st.listening ? '🔴 Mic: LIVE' : '🎙 Mic';
+          <div><strong>Piper Neural Voice:</strong> ${info.model || 'Loading...'} ${info.ready ? '✅ Ready (Offline CPU)' : '⏳ Initializing...'}</div>
+          <div><strong>Rust Speech Pipeline:</strong> Chemistry formula normalizer + low-latency sentence streaming ✅</div>
+          <div><strong>Active Engine:</strong> ${info.backend === 'system' ? 'Android System TTS' : 'Piper VITS Neural AI (Human Voice)'}</div>`;
       }
     } catch (e) {}
   }
@@ -1581,7 +1540,7 @@ body {
       strip.appendChild(chip);
     });
 
-    const dictated = state.dictatedNotes[s.id] || '';
+    const myNote = state.notesText[s.id] || '';
     $('tabNotes').innerHTML = `
       <div class="card">
         <h3>Key Formula & Trap</h3>
@@ -1593,11 +1552,11 @@ body {
         <ul class="notes-list">${(s.notes || []).map(n => `<li>${n}</li>`).join('')}</ul>
       </div>
       <div class="card">
-        <h3>🎙 TinyASR Voice-Dictated / Personal Notes</h3>
-        <textarea id="dictBox" style="width:100%;min-height:84px;background:#080c17;color:#e8eefc;border:1px solid #233052;border-radius:8px;padding:8px;font-size:13px;" placeholder="Speak with TinyASR Mic or type personal study notes here...">${dictated}</textarea>
+        <h3>My Personal Notes</h3>
+        <textarea id="myNoteBox" style="width:100%;min-height:80px;background:#080c17;color:#e8eefc;border:1px solid #233052;border-radius:8px;padding:8px;font-size:13px;" placeholder="Write your revision points for ${s.id}...">${myNote}</textarea>
       </div>`;
-    $('dictBox').oninput = e => {
-      state.dictatedNotes[s.id] = e.target.value;
+    $('myNoteBox').oninput = e => {
+      state.notesText[s.id] = e.target.value;
       saveProgress();
     };
 
@@ -1703,49 +1662,17 @@ body {
   });
   window.addEventListener('pointerup', () => { drawingNow = false; });
 
-  // Callbacks invoked from Android Kotlin (MainActivity.kt)
+  // Callbacks from Kotlin
   window.onTtsState = active => { isSpeaking = !!active; };
-  window.onVoicesReady = populateAndroidVoices;
   window.onAppToast = showToast;
-  window.onAsrStatus = msg => {
-    const el = $('asrLiveLine');
+  window.onPiperStatus = (msg, ready, modelName) => {
+    const el = $('piperLiveLine');
     if (el) el.textContent = msg;
-    showToast(msg);
+    refreshPiperUi();
+    if (ready) showToast('🎙 ' + msg);
   };
-  window.onMicState = listening => {
-    const btn = $('btnMic');
-    if (btn) {
-      btn.classList.toggle('active', !!listening);
-      btn.textContent = listening ? '🔴 Mic: LIVE' : '🎙 Mic';
-    }
-  };
-  window.refreshAsrUi = refreshAsrStatusUI;
   window.onCourseLoaded = (jsonStr, filename) => {
     try { applyCoursePack(JSON.parse(jsonStr), filename); } catch (e) { showToast('Parse error: ' + e); }
-  };
-  window.onAsrResult = (commit, cmd) => {
-    if (commit) {
-      const s = currentSession();
-      if (s) {
-        state.dictatedNotes[s.id] = (state.dictatedNotes[s.id] ? state.dictatedNotes[s.id] + '\n' : '') + commit;
-        const box = $('dictBox');
-        if (box) box.value = state.dictatedNotes[s.id];
-        saveProgress();
-      }
-      showToast('🎙 Heard: "' + commit + '"');
-    }
-    if (cmd === 'play') { if (!state.playing) $('btnPlay').click(); }
-    else if (cmd === 'pause') { if (state.playing) $('btnPlay').click(); }
-    else if (cmd === 'next_scene') $('btnNextScene').click();
-    else if (cmd === 'prev_scene') $('btnPrevScene').click();
-    else if (cmd === 'next_session') $('btnNextSession').click();
-    else if (cmd === 'prev_session') $('btnPrevSession').click();
-    else if (cmd === 'toggle_chalk') $('btnDraw').click();
-    else if (cmd && cmd.startsWith('opt_')) {
-      const idx = parseInt(cmd.split('_')[1], 10);
-      const btns = $('modalOpts').querySelectorAll('.opt-btn');
-      if ($('quizOverlay').classList.contains('open') && btns[idx]) btns[idx].click();
-    }
   };
 
   function tick(now) {
@@ -1809,16 +1736,19 @@ body {
   $('btnVoice').onclick = () => {
     state.voiceOn = !state.voiceOn;
     $('btnVoice').classList.toggle('active', state.voiceOn);
-    $('btnVoice').textContent = state.voiceOn ? '🔊 Voice: ON' : '🔇 Voice: OFF';
+    $('btnVoice').textContent = state.voiceOn ? '🔊 Piper: ON' : '🔇 Piper: OFF';
     if (state.voiceOn && state.playing) speakCurrentScene(); else stopSpeech();
   };
-  $('voiceSelect').onchange = e => {
-    state.voiceName = e.target.value || '';
-    saveProgress();
-    if (BRIDGE) BRIDGE.setAndroidVoice(state.voiceName);
+  $('voiceEngineSelect').onchange = e => {
+    state.voiceBackend = e.target.value || 'piper';
+    if (BRIDGE) BRIDGE.setVoiceBackend(state.voiceBackend);
+    refreshPiperUi();
     if (state.voiceOn && state.playing) speakCurrentScene();
   };
-  $('btnMic').onclick = () => { if (BRIDGE) BRIDGE.toggleMic(); else showToast('Run inside the Android APK for TinyASR mic.'); };
+  $('btnTestPiper').onclick = () => {
+    if (BRIDGE) BRIDGE.speak('TEST', 0, 'Hello! I am your offline Piper neural tutor voice. Let us study organic chemistry together.', state.speed);
+  };
+  $('btnImportVoice').onclick = () => { if (BRIDGE) BRIDGE.openPiperVoicePicker(); };
   $('btnCC').onclick = () => { state.captionsOn = !state.captionsOn; $('btnCC').classList.toggle('active', state.captionsOn); updateCaptionAndChips(); };
   $('btnDraw').onclick = () => {
     state.drawMode = !state.drawMode;
@@ -1849,15 +1779,13 @@ body {
     saveProgress(); renderSidebar($('searchBox').value);
   };
   $('btnLoadCourse').onclick = () => { if (BRIDGE) BRIDGE.openCoursePicker(); };
-  $('btnImportModel').onclick = () => { if (BRIDGE) BRIDGE.openModelPicker(); };
   $('btnFetchUrl').onclick = () => {
     const u = $('urlInput').value.trim();
     if (u && BRIDGE) { showToast('Fetching via Rust...'); BRIDGE.fetchCourseFromUrl(u); }
   };
   $('courseSwitcher').onchange = e => {
     if (BRIDGE && e.target.value) {
-      const txt = BRIDGE.readCourse(e.target.value);
-      applyCoursePack(JSON.parse(txt), e.target.value);
+      applyCoursePack(JSON.parse(BRIDGE.readCourse(e.target.value)), e.target.value);
     }
   };
   document.querySelectorAll('.tab-btn').forEach(tb => {
@@ -1868,12 +1796,11 @@ body {
     };
   });
 
-  // Boot: load first local course pack from Android internal storage
+  // Boot
   if (window.innerWidth <= 920) $('layout').classList.add('sidebar-hidden');
   if (BRIDGE) {
     refreshCourseSwitcher();
-    refreshAsrStatusUI();
-    populateAndroidVoices();
+    refreshPiperUi();
     const list = JSON.parse(BRIDGE.listCourses() || '[]');
     if (list.length) {
       applyCoursePack(JSON.parse(BRIDGE.readCourse(list[0])), '');
