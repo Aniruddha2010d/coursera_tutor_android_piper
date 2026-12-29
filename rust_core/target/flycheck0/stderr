@@ -1,0 +1,23 @@
+    Updating crates.io index
+    Updating git repository `https://github.com/dkaraush/tinyasr`
+warning: spurious network error (3 tries remaining): failed to resolve address for github.com: Name or service not known; class=Net (12)
+warning: spurious network error (2 tries remaining): failed to resolve address for github.com: Name or service not known; class=Net (12)
+warning: spurious network error (1 try remaining): failed to resolve address for github.com: Name or service not known; class=Net (12)
+error: failed to get `tinyasr` as a dependency of package `coursera_core v1.0.0 (/home/aniruddha/Documents/GitHub/coursera_tutor_android/rust_core)`
+
+Caused by:
+  failed to load source for dependency `tinyasr`
+
+Caused by:
+  unable to update https://github.com/dkaraush/tinyasr
+
+Caused by:
+  failed to fetch into: /home/aniruddha/.cargo/git/db/tinyasr-6fa7f24e06d24eb0
+
+Caused by:
+  network failure seems to have happened
+  if a proxy or similar is necessary `net.git-fetch-with-cli` may help here
+  https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli
+
+Caused by:
+  failed to resolve address for github.com: Name or service not known; class=Net (12)
