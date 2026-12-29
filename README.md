@@ -6,7 +6,7 @@ Coursera Tutor is an Android whiteboard study app for course packs, synchronized
 
 Download the APK from the repository's [GitHub Releases](https://github.com/Aniruddha2010d/coursera_tutor_android_piper/releases/latest). Open the downloaded APK on an Android device and approve installation if Android asks for permission to install apps from that source.
 
-The first release is tagged `v1.0.0`. The Android app's internal version is `2.4.0-batch-c`.
+The first release is tagged `V1.0.0`. The Android app's internal version is `2.4.0-batch-c`.
 
 ## Study tools
 
