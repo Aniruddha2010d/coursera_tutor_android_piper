@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Android/IDE
+local.properties
+.idea/caches/
+.idea/libraries/
+.idea/modules.xml
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/shelf/
+*.iml
+
+# Native and generated output
+rust_core/target/
+app/src/main/jniLibs/
+app/build/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.log

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="glow" x1="0" y1="1" x2="0.85" y2="0">
+      <stop offset="0" stop-color="#70dcff"/>
+      <stop offset="0.52" stop-color="#35d1ff"/>
+      <stop offset="0.72" stop-color="#ffd365"/>
+      <stop offset="1" stop-color="#63baff"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="#f4f7ff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M111 242H396V214H131L111 242Z"/>
+    <path d="M131 242V306M396 242V306"/>
+    <path d="M132 304H396"/>
+  </g>
+  <path d="M110 424C84 418 86 382 106 373C124 365 139 380 133 397C128 411 110 413 103 402"
+        fill="none" stroke="#35cfff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M132 397C157 350 174 239 198 159C217 95 254 70 290 76C323 81 330 112 307 126C287 138 270 121 279 103"
+        fill="none" stroke="#35cfff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M110 424C154 413 174 354 192 270C214 165 225 112 279 103"
+        fill="none" stroke="url(#glow)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M279 103C302 99 315 83 307 126"
+        fill="none" stroke="#35cfff" stroke-width="12" stroke-linecap="round"/>
+</svg>

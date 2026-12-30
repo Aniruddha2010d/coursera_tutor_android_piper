@@ -1,28 +1,67 @@
-# Coursera Tutor Android
+# <img src="docs/assets/coursera-tutor-logo.svg" width="72" align="center" alt="Coursera Tutor logo"> Coursera Tutor for Android
 
-Coursera Tutor is an Android whiteboard study app for course packs, synchronized spoken lessons, quizzes, and revision notes. Bundled course packs and Piper voice playback work offline.
+An offline-ready Android learning app with synchronized Piper narration, animated lesson visuals, course-pack imports, quizzes, revision tools, and progress backup.
 
-## Download and install
+**Current app version:** `3.0.0`
+**Latest release:** [GitHub Releases](https://github.com/Aniruddha2010d/coursera_tutor_android_piper/releases/latest)
 
-Download the APK from the repository's [GitHub Releases](https://github.com/Aniruddha2010d/coursera_tutor_android_piper/releases/latest). Open the downloaded APK on an Android device and approve installation if Android asks for permission to install apps from that source.
+## Features
 
-The first release is tagged `V1.0.0`. The Android app's internal version is `2.4.0-batch-c`.
+- Import portable `.tutorpack.zip` course packs with lazy Rust virtual-filesystem reads.
+- Retains legacy `.course.json` course support.
+- Animated, procedurally rendered Manim-lite lecture scenes for vector, equation, geometry, and chemistry topics.
+- Offline Piper/Kokoro-style VITS speech playback with PCM16 caching and speaker selection.
+- Lesson pre-rendering, captions, playback speed controls, TinyASR speech recognition, and audio-focus handling.
+- Session notes, formula and trap review, quizzes, missed-question decks, Cram Mode, and full-content search.
+- Export and restore study progress as JSON.
 
-## Study tools
+## Download
 
-- Animated whiteboard visuals, including Class XI Gravitation and Organic Chemistry diagrams.
-- Narration synchronized to lesson segments, with offline Piper speech, captions, and playback-speed controls.
-- Session notes, formula and trap review, quizzes, a missed-question deck, and Cram Mode.
-- Search across lesson text and export/import of course progress as JSON.
-- Importable `.course.json` packs and ZIP archives.
+Download the ARM64 APK from the latest [GitHub Release](https://github.com/Aniruddha2010d/coursera_tutor_android_piper/releases/latest). Open the APK on an Android device and approve installation from this source if prompted.
+
+## Requirements
+
+- Android 8.0 (API 26) or newer
+- ARM64 (`arm64-v8a`) device
+- Microphone permission for speech recognition features
+- Internet access for downloading optional voices and course resources
 
 ## Build from source
 
-The Android APK workflow builds the Rust native core and Android app for `arm64-v8a`. To build locally, use JDK 17, Android SDK/NDK, Rust with the `aarch64-linux-android` target, `cargo-ndk`, and Gradle 8.10.2. The GitHub Actions workflow can also be run manually from the Actions tab.
+The repository includes a GitHub Actions workflow that builds the Rust native core and Android APK.
+
+Local prerequisites:
+
+- JDK 17
+- Android SDK and NDK
+- Rust stable with the `aarch64-linux-android` target
+- `cargo-ndk`
+- Gradle 8.10.2
 
 ```sh
+rustup target add aarch64-linux-android
+cargo install cargo-ndk
+
 cd rust_core
 cargo ndk -t arm64-v8a --platform 26 -o ../app/src/main/jniLibs build --release
 cd ..
 gradle assembleDebug
 ```
+
+The debug APK is generated at `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Course format
+
+See [Tutorpack v2 format](docs/TUTORPACK_V2_SCHEMA.md) for the portable course archive structure.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Please use the issue templates and keep Android, Rust, and documentation changes reproducible.
+
+## Security
+
+Report suspected vulnerabilities privately according to [SECURITY.md](SECURITY.md).
+
+## License
+
+Licensed under the [MIT License](LICENSE).

@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a problem in the Android app or build
+labels:
+  - bug
+body:
+  - type: textarea
+    attributes:
+      label: Description
+      description: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Reproduction
+      description: Provide exact steps to reproduce the issue.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: App version
+      placeholder: "3.0.0"
+  - type: input
+    attributes:
+      label: Android version and device
+  - type: textarea
+    attributes:
+      label: Logs or screenshots
+      description: Remove private or course-specific information.

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
+    <color name="ic_launcher_background">#1E324E</color>
+
     <style name="Theme.CourseraTutor" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:colorPrimary">#1D4ED8</item>
         <item name="android:colorPrimaryDark">#1E40AF</item>
