@@ -1051,7 +1051,7 @@ class PiperEngine(
         val newEngine = OfflineTts(assetManager = null, config = config)
         val sr = newEngine.sampleRate().coerceAtLeast(16000)
         val speakerCount = newEngine.numSpeakers().coerceAtLeast(1)
-        activeSid = activeSid.coIn(0, speakerCount - 1)
+        activeSid = activeSid.coerceIn(0, speakerCount - 1)
         val modelName = onnx.nameWithoutExtension
         val modelKey = listOf(onnx, tokens, voices, File(modelDir, "espeak-ng-data"))
             .filter { it.exists() }
