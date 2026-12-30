@@ -2,6 +2,10 @@ package com.tutor.coursera
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.AudioAttributes
@@ -131,6 +135,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     @Volatile private var pendingVoicePickRequestId: String = ""
     @Volatile private var pendingProgressImportRequestId: String = ""
     @Volatile private var pendingProgressExport: Pair<String, String>? = null
+
+    private var noisyReceiverRegistered = false
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                if (activeUtteranceId != null) {
+                    pauseActiveSpeechInternal(fromAudioFocus = false)
+                }
+                emitEvent("audioFocusChanged", JSONObject().put("state", "becoming_noisy"))
+            }
+        }
+    }
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
@@ -425,6 +441,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 )
             }
         )
+        if (!noisyReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                becomingNoisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            noisyReceiverRegistered = true
+        }
         piper.initAsync()
 
         androidTts = TextToSpeech(this, this)
@@ -583,6 +608,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         webViewDestroyed.set(true)
+        if (noisyReceiverRegistered) {
+            try {
+                unregisterReceiver(becomingNoisyReceiver)
+            } catch (_: Exception) {}
+            noisyReceiverRegistered = false
+        }
         stopAsrCaptureInternal(emitFinal = false)
         stopAllSpeech(emitStopped = false)
         piper.release()
@@ -818,7 +849,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun importCourseUri(requestId: String, uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             val displayName = queryDisplayName(uri)
-            val ext = if (displayName.endsWith(".zip", ignoreCase = true)) ".zip" else ".json"
+            val ext = when {
+                displayName.endsWith(".tutorpack", ignoreCase = true) -> ".tutorpack"
+                displayName.endsWith(".zip", ignoreCase = true) -> ".zip"
+                else -> ".json"
+            }
             val tmpFile = File.createTempFile("course-import-", ext, cacheDir)
             try {
                 emitImportProgress(requestId, "copying", 20, "Reading $displayName\u2026")

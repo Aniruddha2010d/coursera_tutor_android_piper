@@ -78,41 +78,84 @@
           <div class="skel-line w-90"></div>
         </div>
 
-        <section id="playerShell" class="player-shell">
-          <div class="stage-wrap">
-            <canvas id="boardCanvas"></canvas>
-            <canvas id="drawCanvas"></canvas>
+        <section id="playerShell" class="player-shell yt-mode hud-visible">
+          <div id="stageFrame" class="stage-frame">
+            <div class="stage-wrap">
+              <canvas id="boardCanvas"></canvas>
+              <canvas id="drawCanvas"></canvas>
 
-            <div id="drawToolbar" class="draw-toolbar" role="toolbar" aria-label="Scratchpad tools">
-              <button class="swatch selected" type="button" data-color="#1D4ED8" style="background:#1D4ED8" aria-label="Cobalt blue pen"></button>
-              <button class="swatch" type="button" data-color="#DC2626" style="background:#DC2626" aria-label="Crimson pen"></button>
-              <button class="swatch" type="button" data-color="#059669" style="background:#059669" aria-label="Emerald pen"></button>
-              <button class="swatch" type="button" data-color="#D97706" style="background:#D97706" aria-label="Amber highlighter"></button>
-              <select id="strokeWidthSelect" class="mini-select" aria-label="Pen thickness">
-                <option value="2.5">Fine</option>
-                <option value="4" selected>Med</option>
-                <option value="7">Bold</option>
-              </select>
-              <button id="btnUndoDraw" class="btn mini-btn" type="button">Undo</button>
-              <button id="btnClearDraw" class="btn mini-btn" type="button">Clear</button>
+              <div id="drawToolbar" class="draw-toolbar" role="toolbar" aria-label="Scratchpad tools">
+                <button class="swatch selected" type="button" data-color="#1D4ED8" style="background:#1D4ED8" aria-label="Cobalt blue pen"></button>
+                <button class="swatch" type="button" data-color="#DC2626" style="background:#DC2626" aria-label="Crimson pen"></button>
+                <button class="swatch" type="button" data-color="#059669" style="background:#059669" aria-label="Emerald pen"></button>
+                <button class="swatch" type="button" data-color="#D97706" style="background:#D97706" aria-label="Amber highlighter"></button>
+                <select id="strokeWidthSelect" class="mini-select" aria-label="Pen thickness">
+                  <option value="2.5">Fine</option>
+                  <option value="4" selected>Med</option>
+                  <option value="7">Bold</option>
+                </select>
+                <button id="btnUndoDraw" class="btn mini-btn" type="button">Undo</button>
+                <button id="btnClearDraw" class="btn mini-btn" type="button">Clear</button>
+                <button id="btnDoneDraw" class="btn mini-btn primary" type="button">Done</button>
+              </div>
+
+              <div id="ttsStatusBadge" class="tts-badge hidden" aria-live="polite">
+                <span class="tts-dot"></span>
+                <span id="ttsStatusText">Buffering&#8230;</span>
+              </div>
+
+              <div id="captionBar" class="caption-bar"></div>
+
+              <div id="ytMiniProgress" class="yt-mini-progress" aria-hidden="true">
+                <div id="ytMiniProgressFill" class="yt-mini-progress-fill"></div>
+              </div>
+
+              <div id="quizOverlay" class="quiz-overlay" role="dialog" aria-modal="true" aria-labelledby="modalQText">
+                <div class="quiz-modal">
+                  <div class="quiz-modal-tag">In-Lesson Checkpoint</div>
+                  <h3 id="modalQText">Question</h3>
+                  <div id="modalOpts"></div>
+                  <div id="modalFeedback" class="quiz-feedback"></div>
+                  <div class="modal-actions">
+                    <button id="btnModalClose" class="btn secondary" type="button">Stay Paused</button>
+                    <button id="btnModalResume" class="btn primary" type="button">Continue &#9654;</button>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            <div id="ttsStatusBadge" class="tts-badge hidden" aria-live="polite">
-              <span class="tts-dot"></span>
-              <span id="ttsStatusText">Buffering&#8230;</span>
-            </div>
+            <div id="ytHud" class="yt-hud" aria-label="Video player controls">
+              <div class="yt-hud-top">
+                <div class="yt-hud-meta">
+                  <span id="ytSceneBadge" class="yt-scene-badge">Scene 1</span>
+                </div>
+                <div class="yt-hud-actions">
+                  <button id="btnQuickLab" class="btn yt-pill-btn hidden" type="button" title="Toggle interactive lab sliders" aria-pressed="false">Lab</button>
+                  <button id="btnCC" class="btn yt-icon-btn active" type="button" title="Toggle captions" aria-pressed="true">CC</button>
+                  <button id="btnPlayerOptions" class="btn yt-icon-btn" type="button" title="Player options" aria-label="Player options" aria-haspopup="dialog" aria-expanded="false">&#9881;</button>
+                </div>
+              </div>
 
-            <div id="captionBar" class="caption-bar"></div>
+              <div class="yt-hud-center">
+                <button id="btnPrevScene" class="btn yt-circle-btn" type="button" title="Previous scene" aria-label="Previous scene">&#9198;</button>
+                <button id="btnPlay" class="btn primary yt-circle-btn yt-play-btn" type="button" title="Play or pause" aria-label="Play">&#9654;</button>
+                <button id="btnNextScene" class="btn yt-circle-btn" type="button" title="Next scene" aria-label="Next scene">&#9197;</button>
+              </div>
 
-            <div id="quizOverlay" class="quiz-overlay" role="dialog" aria-modal="true" aria-labelledby="modalQText">
-              <div class="quiz-modal">
-                <div class="quiz-modal-tag">In-Lesson Checkpoint</div>
-                <h3 id="modalQText">Question</h3>
-                <div id="modalOpts"></div>
-                <div id="modalFeedback" class="quiz-feedback"></div>
-                <div class="modal-actions">
-                  <button id="btnModalClose" class="btn secondary" type="button">Stay Paused</button>
-                  <button id="btnModalResume" class="btn primary" type="button">Continue &#9654;</button>
+              <div class="yt-hud-bottom">
+                <div class="yt-bottom-meta">
+                  <div class="yt-time-group">
+                    <span id="timeReadout" class="time-readout">00:00 / 00:00</span>
+                    <span id="sentenceReadout" class="sentence-readout"></span>
+                  </div>
+                  <div class="yt-bottom-actions">
+                    <button id="btnFullscreen" class="btn yt-icon-btn" type="button" title="Fullscreen" aria-label="Fullscreen">&#9974;</button>
+                  </div>
+                </div>
+                <div id="timelineWrap" class="timeline-wrap" role="slider" aria-label="Lesson timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div id="timelineTrack" class="timeline-track">
+                    <div id="timelineFill" class="timeline-fill"></div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -132,71 +175,7 @@
             <div id="labSliders" class="lab-sliders"></div>
           </div>
 
-          <div class="controls">
-            <div id="timelineWrap" class="timeline-wrap" role="slider" aria-label="Lesson timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-              <div id="timelineTrack" class="timeline-track">
-                <div id="timelineFill" class="timeline-fill"></div>
-              </div>
-            </div>
-
-            <div class="ctrl-row">
-              <div class="ctrl-left">
-                <button id="btnPlay" class="btn primary" type="button">&#9654; Play</button>
-                <button id="btnPrevScene" class="btn icon-btn" type="button" title="Previous scene" aria-label="Previous scene">&#9198;</button>
-                <button id="btnNextScene" class="btn icon-btn" type="button" title="Next scene" aria-label="Next scene">&#9197;</button>
-                <span id="timeReadout" class="time-readout">00:00 / 00:00</span>
-                <span id="sentenceReadout" class="sentence-readout"></span>
-              </div>
-              <div class="ctrl-right">
-                <button id="btnCram" class="btn secondary" type="button" aria-pressed="false">Cram: OFF</button>
-                <button id="btnVoice" class="btn active" type="button">Voice: ON</button>
-                <select id="voiceEngineSelect" class="btn select-btn voice-select" aria-label="TTS voice engine">
-                  <option value="piper" selected>Offline Neural (Auto)</option>
-                  <option value="system">System TTS</option>
-                </select>
-                <button id="btnCC" class="btn active" type="button" title="Toggle captions">CC</button>
-                <button id="btnStageTheme" class="btn secondary" type="button" title="Toggle lecture stage theme">Stage: Whiteboard</button>
-                <button id="btnDraw" class="btn secondary" type="button" title="Toggle scratchpad">Draw</button>
-                <button id="btnFullscreen" class="btn icon-btn" type="button" title="Fullscreen" aria-label="Fullscreen">&#9974;</button>
-                <button id="btnPrevSession" class="btn icon-btn" type="button" title="Previous lesson" aria-label="Previous lesson">&#8592;</button>
-                <button id="btnNextSession" class="btn icon-btn" type="button" title="Next lesson" aria-label="Next lesson">&#8594;</button>
-              </div>
-            </div>
-
-            <div class="dial-strip" aria-label="Horizontal scroll speed and volume adjusters">
-              <div class="scroll-dial" data-dial="speed">
-                <div class="dial-head">
-                  <span class="dial-label">Speed</span>
-                  <div class="dial-meta">
-                    <span id="speedDialValue" class="dial-value">1.00x</span>
-                    <button id="btnSpeedReset" class="dial-reset" type="button" title="Reset speed to 1.0x">1.0x</button>
-                  </div>
-                </div>
-                <div class="dial-viewport">
-                  <div class="dial-needle" aria-hidden="true"></div>
-                  <div id="speedDialTrack" class="dial-track" tabindex="0" role="slider" aria-label="Playback speed horizontal scroll dial" aria-valuemin="0.5" aria-valuemax="2.0" aria-valuenow="1.0">
-                    <div id="speedDialRuler" class="dial-ruler"></div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="scroll-dial" data-dial="volume">
-                <div class="dial-head">
-                  <span class="dial-label">Volume</span>
-                  <div class="dial-meta">
-                    <span id="volumeDialValue" class="dial-value">100%</span>
-                    <button id="btnVolumeMute" class="dial-reset" type="button" title="Toggle mute">Mute</button>
-                  </div>
-                </div>
-                <div class="dial-viewport">
-                  <div class="dial-needle" aria-hidden="true"></div>
-                  <div id="volumeDialTrack" class="dial-track" tabindex="0" role="slider" aria-label="Audio volume horizontal scroll dial" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
-                    <div id="volumeDialRuler" class="dial-ruler"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
+          <div id="asrBarWrap" class="asr-bar-wrap hidden">
             <div class="asr-bar">
               <div class="asr-left">
                 <button id="btnAsrMic" class="btn asr-btn" type="button" aria-pressed="false">
@@ -214,6 +193,145 @@
               <div class="asr-right">
                 <span id="asrStatusPill" class="asr-status-pill">TinyASR: Checking&#8230;</span>
                 <span id="asrTranscriptLine" class="asr-transcript">Say "pause", "next scene", "repeat", or "open quiz"</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="playerOptionsBackdrop" class="opt-sheet-backdrop hidden" aria-hidden="true"></div>
+          <div id="playerOptionsSheet" class="opt-sheet hidden" role="dialog" aria-modal="true" aria-label="Video player options">
+            <div class="opt-sheet-handle" aria-hidden="true"></div>
+            <div class="opt-sheet-header">
+              <span class="opt-sheet-title">Player Options</span>
+              <button id="btnCloseOptions" class="btn mini-btn secondary" type="button" aria-label="Close options">Done</button>
+            </div>
+            <div class="opt-sheet-body">
+              <button id="optRowSpeed" class="opt-row" type="button" aria-expanded="false" aria-controls="speedDialDrawer">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#9201;</span>
+                  <span class="opt-row-label">Playback Speed</span>
+                </span>
+                <span class="opt-row-right">
+                  <span id="optSpeedVal" class="opt-row-val">1.00x</span>
+                  <span class="opt-row-chev" aria-hidden="true">&#8250;</span>
+                </span>
+              </button>
+              <div id="speedDialDrawer" class="opt-dial-drawer hidden">
+                <div class="scroll-dial" data-dial="speed">
+                  <div class="dial-head">
+                    <span class="dial-label">Scroll to adjust speed</span>
+                    <div class="dial-meta">
+                      <span id="speedDialValue" class="dial-value">1.00x</span>
+                      <button id="btnSpeedReset" class="dial-reset" type="button" title="Reset speed to 1.0x">1.0x</button>
+                    </div>
+                  </div>
+                  <div class="dial-viewport">
+                    <div class="dial-needle" aria-hidden="true"></div>
+                    <div id="speedDialTrack" class="dial-track" tabindex="0" role="slider" aria-label="Playback speed horizontal scroll dial" aria-valuemin="0.5" aria-valuemax="2.0" aria-valuenow="1.0">
+                      <div id="speedDialRuler" class="dial-ruler"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <button id="optRowVolume" class="opt-row" type="button" aria-expanded="false" aria-controls="volumeDialDrawer">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#128266;</span>
+                  <span class="opt-row-label">Volume</span>
+                </span>
+                <span class="opt-row-right">
+                  <span id="optVolumeVal" class="opt-row-val">100%</span>
+                  <span class="opt-row-chev" aria-hidden="true">&#8250;</span>
+                </span>
+              </button>
+              <div id="volumeDialDrawer" class="opt-dial-drawer hidden">
+                <div class="scroll-dial" data-dial="volume">
+                  <div class="dial-head">
+                    <span class="dial-label">Scroll to adjust volume</span>
+                    <div class="dial-meta">
+                      <span id="volumeDialValue" class="dial-value">100%</span>
+                      <button id="btnVolumeMute" class="dial-reset" type="button" title="Toggle mute">Mute</button>
+                    </div>
+                  </div>
+                  <div class="dial-viewport">
+                    <div class="dial-needle" aria-hidden="true"></div>
+                    <div id="volumeDialTrack" class="dial-track" tabindex="0" role="slider" aria-label="Audio volume horizontal scroll dial" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+                      <div id="volumeDialRuler" class="dial-ruler"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="opt-row opt-row-control">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#9635;</span>
+                  <span class="opt-row-label">Player View</span>
+                </span>
+                <button id="btnTogglePlayerLayout" class="btn mini-btn secondary" type="button">YouTube</button>
+              </div>
+
+              <div class="opt-row opt-row-control">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#127912;</span>
+                  <span class="opt-row-label">Stage Theme</span>
+                </span>
+                <button id="btnStageTheme" class="btn mini-btn secondary" type="button" title="Toggle lecture stage theme">Stage: Whiteboard</button>
+              </div>
+
+              <div class="opt-row opt-row-control opt-row-wrap">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#128483;</span>
+                  <span class="opt-row-label">Narration</span>
+                </span>
+                <div class="opt-inline-group">
+                  <button id="btnVoice" class="btn mini-btn active" type="button">Voice: ON</button>
+                  <select id="voiceEngineSelect" class="btn mini-btn select-btn voice-select" aria-label="TTS voice engine">
+                    <option value="piper" selected>Offline Neural (Auto)</option>
+                    <option value="system">System TTS</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="opt-row opt-row-control">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#9889;</span>
+                  <span class="opt-row-label">Cram Mode</span>
+                </span>
+                <button id="btnCram" class="btn mini-btn secondary" type="button" aria-pressed="false">Cram: OFF</button>
+              </div>
+
+              <div id="optRowLab" class="opt-row opt-row-control">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#129514;</span>
+                  <span class="opt-row-label">Lab Sliders Panel</span>
+                </span>
+                <button id="btnToggleLabBar" class="btn mini-btn secondary" type="button" aria-pressed="false">Hidden</button>
+              </div>
+
+              <div class="opt-row opt-row-control">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#9998;</span>
+                  <span class="opt-row-label">Scratchpad Draw</span>
+                </span>
+                <button id="btnDraw" class="btn mini-btn secondary" type="button" title="Toggle scratchpad">Draw</button>
+              </div>
+
+              <div class="opt-row opt-row-control">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#127908;</span>
+                  <span class="opt-row-label">Voice Commands Bar</span>
+                </span>
+                <button id="btnToggleAsrBar" class="btn mini-btn secondary" type="button" aria-pressed="false">Hidden</button>
+              </div>
+
+              <div class="opt-row opt-row-control">
+                <span class="opt-row-left">
+                  <span class="opt-row-icon" aria-hidden="true">&#8644;</span>
+                  <span class="opt-row-label">Lesson</span>
+                </span>
+                <div class="opt-inline-group">
+                  <button id="btnPrevSession" class="btn mini-btn secondary" type="button" title="Previous lesson" aria-label="Previous lesson">&#8592; Prev</button>
+                  <button id="btnNextSession" class="btn mini-btn secondary" type="button" title="Next lesson" aria-label="Next lesson">Next &#8594;</button>
+                </div>
               </div>
             </div>
           </div>

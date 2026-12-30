@@ -616,6 +616,10 @@ html, body {
   border-bottom: 1px solid var(--border);
 }
 
+.stage-wrap.slate-theme {
+  background: #0B1020;
+}
+
 #boardCanvas, #drawCanvas {
   position: absolute;
   inset: 0;
@@ -1142,6 +1146,10 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
 }
 
 .script-line {
@@ -1830,5 +1838,558 @@ html, body {
   .player-shell:fullscreen .stage-wrap,
   .player-shell:-webkit-full-screen .stage-wrap {
     max-height: calc(100vh - 250px);
+  }
+}
+
+/* =========================================================================
+   YouTube-Style Video Viewer, Options Sheet & Click-to-Reveal Scrollbars
+   ========================================================================= */
+.player-shell {
+  position: relative;
+}
+
+.stage-frame {
+  position: relative;
+  width: 100%;
+}
+
+.player-shell.yt-mode .stage-wrap {
+  border-bottom: none;
+  cursor: pointer;
+}
+
+.player-shell.yt-mode.draw-active .stage-wrap {
+  cursor: crosshair;
+}
+
+/* Slim YouTube-style idle bottom progress bar when HUD is hidden */
+.yt-mini-progress {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.22);
+  z-index: 9;
+  pointer-events: none;
+}
+
+.yt-mini-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: #3B82F6;
+  transition: width 0.14s linear;
+}
+
+.player-shell.yt-mode:not(.hud-visible) .yt-mini-progress {
+  display: block;
+}
+
+/* Dynamic caption lift so captions never overlap YouTube scrubber */
+.caption-bar {
+  transition: bottom 0.2s ease, opacity 0.18s ease;
+  pointer-events: none;
+}
+
+.player-shell.yt-mode.hud-visible .caption-bar {
+  bottom: 66px;
+}
+
+.player-shell.yt-mode .tts-badge {
+  top: 46px;
+  left: 12px;
+}
+
+/* YouTube HUD Overlay */
+.player-shell.yt-mode .yt-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+  background: linear-gradient(
+    to bottom,
+    rgba(15, 23, 42, 0.62) 0%,
+    rgba(15, 23, 42, 0.08) 28%,
+    rgba(15, 23, 42, 0.08) 68%,
+    rgba(15, 23, 42, 0.78) 100%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.player-shell.yt-mode.hud-visible .yt-hud {
+  opacity: 1;
+}
+
+.player-shell.yt-mode.hud-visible .yt-hud-top,
+.player-shell.yt-mode.hud-visible .yt-hud-center,
+.player-shell.yt-mode.hud-visible .yt-hud-bottom {
+  pointer-events: none;
+}
+
+.player-shell.yt-mode.hud-visible .yt-hud button,
+.player-shell.yt-mode.hud-visible .yt-hud .timeline-wrap {
+  pointer-events: auto;
+}
+
+.player-shell.yt-mode.draw-active .yt-hud {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.player-shell.yt-mode.draw-active .yt-hud button,
+.player-shell.yt-mode.draw-active .yt-hud .timeline-wrap {
+  pointer-events: none !important;
+}
+
+.yt-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.yt-hud-meta {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.yt-scene-badge {
+  background: rgba(15, 23, 42, 0.64);
+  color: #F8FAFC;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yt-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.yt-hud-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+}
+
+.yt-hud-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.yt-bottom-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.yt-time-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yt-bottom-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* YouTube HUD translucent buttons */
+.player-shell.yt-mode .yt-icon-btn,
+.player-shell.yt-mode .yt-pill-btn {
+  background: rgba(15, 23, 42, 0.56);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  min-height: 32px;
+  min-width: 34px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  backdrop-filter: blur(4px);
+}
+
+.player-shell.yt-mode .yt-icon-btn:hover,
+.player-shell.yt-mode .yt-pill-btn:hover {
+  background: rgba(29, 78, 216, 0.85);
+  border-color: rgba(147, 197, 253, 0.9);
+  color: #FFFFFF;
+}
+
+.player-shell.yt-mode .yt-icon-btn.active,
+.player-shell.yt-mode .yt-pill-btn.active {
+  background: rgba(29, 78, 216, 0.9);
+  border-color: #93C5FD;
+  color: #FFFFFF;
+}
+
+.player-shell.yt-mode .yt-circle-btn {
+  width: 42px;
+  height: 42px;
+  min-height: 42px;
+  min-width: 42px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.62);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  font-size: 16px;
+  backdrop-filter: blur(4px);
+}
+
+.player-shell.yt-mode .yt-play-btn {
+  width: 56px;
+  height: 56px;
+  min-height: 56px;
+  min-width: 56px;
+  font-size: 22px;
+  background: rgba(29, 78, 216, 0.88);
+  border-color: rgba(191, 219, 254, 0.72);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.42);
+}
+
+.player-shell.yt-mode .yt-circle-btn:hover {
+  background: rgba(29, 78, 216, 0.96);
+  color: #FFFFFF;
+}
+
+.player-shell.yt-mode .time-readout {
+  color: #FFFFFF;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  font-size: 12px;
+  margin: 0;
+}
+
+.player-shell.yt-mode .sentence-readout {
+  color: rgba(226, 232, 240, 0.88);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  font-size: 11px;
+}
+
+.player-shell.yt-mode .timeline-wrap {
+  height: 22px;
+  margin-bottom: 0;
+}
+
+.player-shell.yt-mode .timeline-track {
+  height: 5px;
+  background: rgba(255, 255, 255, 0.30);
+}
+
+.player-shell.yt-mode .timeline-wrap:hover .timeline-track {
+  height: 7px;
+}
+
+.player-shell.yt-mode .timeline-fill {
+  background: linear-gradient(90deg, #3B82F6, #60A5FA);
+}
+
+/* Classic Docked Mode (toggled via Options -> Player View) */
+.player-shell.classic-mode .yt-hud {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+  background: var(--surface);
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.player-shell.classic-mode .yt-hud-bottom {
+  order: 1;
+  width: 100%;
+  flex-direction: column-reverse;
+  gap: 6px;
+}
+
+.player-shell.classic-mode .yt-hud-center {
+  order: 2;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.player-shell.classic-mode .yt-hud-top {
+  order: 3;
+}
+
+.player-shell.classic-mode .yt-hud-meta {
+  display: none;
+}
+
+.player-shell.classic-mode .yt-circle-btn {
+  min-width: 36px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+}
+
+.player-shell.classic-mode .yt-play-btn {
+  padding: 7px 14px;
+}
+
+.player-shell.classic-mode .yt-icon-btn,
+.player-shell.classic-mode .yt-pill-btn {
+  min-width: 36px;
+  padding: 6px 10px;
+}
+
+/* ASR Bar Wrapper */
+.asr-bar-wrap {
+  padding: 0 14px 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.asr-bar-wrap .asr-bar {
+  margin-top: 10px;
+}
+
+/* Options Sheet (YouTube-style bottom sheet on mobile, anchored popover on desktop) */
+.opt-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  z-index: 60;
+}
+
+.opt-sheet {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  width: min(520px, 100%);
+  max-height: 82vh;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -12px 36px rgba(15, 23, 42, 0.28);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.opt-sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: #CBD5E1;
+  margin: 9px auto 2px;
+  flex-shrink: 0;
+}
+
+.opt-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.opt-sheet-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.opt-sheet-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.opt-row {
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 10px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+button.opt-row:hover,
+button.opt-row[aria-expanded="true"] {
+  background: var(--surface-blue);
+  border-color: var(--border);
+}
+
+.opt-row-control {
+  cursor: default;
+}
+
+.opt-row-wrap {
+  flex-wrap: wrap;
+}
+
+.opt-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.opt-row-icon {
+  width: 22px;
+  text-align: center;
+  font-size: 15px;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.opt-row-label {
+  color: var(--ink);
+}
+
+.opt-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.opt-row-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--surface-blue);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+.opt-row-chev {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--muted);
+  transition: transform 0.18s ease;
+  display: inline-block;
+}
+
+button.opt-row[aria-expanded="true"] .opt-row-chev {
+  transform: rotate(90deg);
+  color: var(--primary);
+}
+
+.opt-inline-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Click-to-reveal horizontal scrollbar drawer inside Options */
+.opt-dial-drawer {
+  padding: 2px 4px 8px;
+}
+
+.opt-dial-drawer .scroll-dial {
+  background: var(--surface-blue);
+  border-color: var(--border-strong);
+}
+
+/* Fullscreen overrides for YouTube & Classic modes */
+.player-shell.yt-mode:fullscreen,
+.player-shell.yt-mode:-webkit-full-screen {
+  background: #0B1020;
+}
+
+.player-shell.yt-mode:fullscreen .stage-frame,
+.player-shell.yt-mode:-webkit-full-screen .stage-frame {
+  flex: 1;
+  width: 100%;
+  height: 100vh;
+  display: flex;
+}
+
+.player-shell.yt-mode:fullscreen .stage-wrap,
+.player-shell.yt-mode:-webkit-full-screen .stage-wrap {
+  flex: 1;
+  aspect-ratio: auto;
+  height: 100%;
+  max-height: 100vh;
+}
+
+.player-shell.classic-mode:fullscreen .stage-wrap,
+.player-shell.classic-mode:-webkit-full-screen .stage-wrap {
+  max-height: calc(100vh - 140px);
+}
+
+@media (min-width: 760px) {
+  .opt-sheet {
+    left: auto;
+    right: 20px;
+    bottom: 20px;
+    transform: none;
+    width: 390px;
+    max-height: 78vh;
+    border-radius: 16px;
+  }
+  .opt-sheet-handle {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .player-shell.yt-mode .yt-hud {
+    padding: 7px 8px 4px;
+  }
+  .player-shell.yt-mode .yt-hud-center {
+    gap: 16px;
+  }
+  .player-shell.yt-mode .yt-circle-btn {
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    min-height: 38px;
+    font-size: 14px;
+  }
+  .player-shell.yt-mode .yt-play-btn {
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
+    font-size: 19px;
+  }
+  .player-shell.yt-mode.hud-visible .caption-bar {
+    bottom: 54px;
+  }
+  .yt-scene-badge {
+    max-width: 150px;
+    font-size: 10.5px;
   }
 }

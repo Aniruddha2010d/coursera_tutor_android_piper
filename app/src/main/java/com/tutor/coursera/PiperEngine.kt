@@ -234,7 +234,8 @@ class PiperEngine(
         if (released.get()) return
         initScope.launch {
             try {
-                updateStatus("Preparing offline Piper neural voice\u2026")
+                synchronized(cacheLock) { evictOldCacheFiles() }
+                updateStatus("Preparing offline neural voice\u2026")
                 val customDir = File(context.filesDir, "piper_custom")
                 if (isModelDirValid(customDir)) {
                     loadFromDirectory(customDir)
@@ -1076,7 +1077,7 @@ class PiperEngine(
             } catch (_: Exception) {}
             return
         }
-        swapModel(loaded, "Piper Neural Ready: $modelName ($sr Hz)")
+        swapModel(loaded, "${loaded.engineName} Ready: $modelName ($sr Hz)")
     }
 
     private fun swapModel(next: LoadedPiperModel?, message: String) {

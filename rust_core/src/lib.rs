@@ -115,7 +115,7 @@ pub struct CoursePack {
     #[serde(default)]
     pub subject: String,
     #[serde(default = "default_hours")]
-    pub total_hours: u32,
+    pub total_hours: f64,
     pub sessions: Vec<serde_json::Value>,
 }
 
@@ -126,7 +126,7 @@ pub struct CourseSummary {
     pub title: String,
     pub subtitle: String,
     pub subject: String,
-    pub total_hours: u32,
+    pub total_hours: f64,
     pub session_count: usize,
     pub size_bytes: u64,
 }
@@ -150,7 +150,7 @@ struct CourseHeaderOnly {
     #[serde(default)]
     subject: String,
     #[serde(default = "default_hours")]
-    total_hours: u32,
+    total_hours: f64,
     #[serde(default)]
     sessions: Vec<IgnoredAny>,
 }
@@ -196,7 +196,7 @@ struct CourseManifestFile {
     #[serde(default)]
     subject: String,
     #[serde(default = "default_hours")]
-    total_hours: u32,
+    total_hours: f64,
     #[serde(default)]
     sessions: Vec<SessionMetaRaw>,
 }
@@ -213,7 +213,8 @@ struct TutorPackManifest {
     #[serde(default)]
     subject: String,
     #[serde(default = "default_hours")]
-    total_hours: u32,
+    total_hours: f64,
+    #[serde(default = "default_stage_theme")]
     default_stage_theme: String,
     #[serde(default)]
     preferred_voice: Option<serde_json::Value>,
@@ -295,8 +296,12 @@ fn default_schema() -> u32 {
     1
 }
 
-fn default_hours() -> u32 {
-    10
+fn default_hours() -> f64 {
+    10.0
+}
+
+fn default_stage_theme() -> String {
+    "academic_white".to_string()
 }
 
 fn sanitize_course_id(raw: &str) -> String {
@@ -347,7 +352,7 @@ fn parse_course_pack(raw: &str) -> Result<CoursePack, ApiError> {
             subtitle: format!("{count} interactive sessions"),
             author: "Plug-and-Play".into(),
             subject: String::new(),
-            total_hours: ((count as u32) + 3) / 4,
+            total_hours: (((count as u32) + 3) / 4) as f64,
             sessions,
         });
     }
@@ -1085,7 +1090,7 @@ fn summarize_course_file(path: &Path) -> Option<CourseSummary> {
         title: cid,
         subtitle: format!("{} interactive sessions", sessions.len()),
         subject: String::new(),
-        total_hours: ((sessions.len() as u32) + 3) / 4,
+        total_hours: (((sessions.len() as u32) + 3) / 4) as f64,
         session_count: sessions.len(),
         size_bytes,
     };
@@ -1199,7 +1204,7 @@ fn load_course_manifest(course_path: &Path) -> Result<serde_json::Value, ApiErro
                     format!("{count} interactive sessions"),
                     "Plug-and-Play".to_string(),
                     String::new(),
-                    ((count as u32) + 3) / 4,
+                    (((count as u32) + 3) / 4) as f64,
                     sessions,
                 )
             }
@@ -2018,12 +2023,18 @@ fn build_speech_plan(raw_text: &str, subject: &str) -> serde_json::Value {
 }
 
 fn is_formula_clause(text: &str) -> bool {
-    text.chars().any(|ch| {
-        matches!(
-            ch,
-            '=' | '+' | '−' | '×' | '÷' | '∫' | '√' | '≤' | '≥' | '→'
-        )
-    })
+    text.chars()
+        .any(|ch| matches!(ch, '=' | '+' | '−' | '/' | '^' | '÷'))
+        || [
+            "integral of",
+            "square root of",
+            "divided by",
+            "implies",
+            "squared",
+            "cubed",
+        ]
+        .iter()
+        .any(|kw| text.contains(kw))
 }
 
 fn find_onnx_recursive(dir: &Path) -> Option<PathBuf> {
@@ -2146,10 +2157,12 @@ fn extract_piper_tar_bz2(
             )
         })?;
         let model_dir = onnx.parent().unwrap_or(&staging_dir);
-        if !model_dir.join("tokens.txt").is_file() || !model_dir.join("espeak-ng-data").is_dir() {
+        let has_phonemizer =
+            model_dir.join("espeak-ng-data").is_dir() || model_dir.join("voices.bin").is_file();
+        if !model_dir.join("tokens.txt").is_file() || !has_phonemizer {
             return Err(ApiError::new(
                 "INVALID_ARCHIVE",
-                "Piper archive is missing tokens.txt or espeak-ng-data/.",
+                "Voice archive is missing tokens.txt or espeak-ng-data/ / voices.bin.",
             ));
         }
         Ok(onnx)
@@ -2916,5 +2929,27 @@ mod tests {
         assert!((sentences[0]["rate_mul"].as_f64().unwrap() - 0.92).abs() < 0.0001);
         assert_eq!(sentences[1]["pause_after_ms"], 450);
         assert_eq!(sentences[2]["pause_after_ms"], 480);
+    }
+
+    #[test]
+    fn accepts_fractional_total_hours_and_default_stage_theme() {
+        let root = temp_dir("fractional_hours");
+        let source = root.join("short.tutorpack");
+        let file = File::create(&source).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(
+            br#"{"schema_version":2,"course_id":"short_pack","title":"Short Pack","subject":"math","total_hours":0.2,"lessons":[{"index":0,"id":"L01","hour":1,"title":"Quick Intro","entry":"lessons/L01.json"}]}"#,
+        )
+        .unwrap();
+        zip.start_file("lessons/L01.json", options).unwrap();
+        zip.write_all(br#"{"scenes":[{"timeline":[]}]}"#).unwrap();
+        zip.finish().unwrap();
+
+        let (manifest, _) = validate_tutorpack_archive(&source).unwrap();
+        assert!((manifest.total_hours - 0.2).abs() < 1e-6);
+        assert_eq!(manifest.default_stage_theme, "academic_white");
+        fs::remove_dir_all(root).unwrap();
     }
 }

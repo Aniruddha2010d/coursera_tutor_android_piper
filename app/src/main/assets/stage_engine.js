@@ -126,11 +126,13 @@
       if (!token) return null;
       index++;
       if (/^(?:\d|\.)/.test(token)) return { op: 'number', value: Number(token) };
-      if (['x', 'y', 't', 'pi', 'e'].indexOf(token) >= 0) return { op: 'variable', value: token };
-      if (!/^[a-z]+$/i.test(token) || !eat('(')) return null;
-      var arg = sum(depth + 1);
-      if (!arg || !eat(')') || ['sin', 'cos', 'tan', 'sqrt', 'abs', 'exp', 'log'].indexOf(token) < 0) return null;
-      return { op: 'call', name: token, value: arg };
+      if (eat('(')) {
+        if (!/^[a-z]+$/i.test(token)) return null;
+        var arg = sum(depth + 1);
+        if (!arg || !eat(')') || ['sin', 'cos', 'tan', 'sqrt', 'abs', 'exp', 'log'].indexOf(token) < 0) return null;
+        return { op: 'call', name: token, value: arg };
+      }
+      return { op: 'variable', value: token };
     }
     function power(depth) {
       var left = primary(depth + 1);
@@ -172,7 +174,7 @@
     if (node.op === 'variable') {
       if (node.value === 'pi') return Math.PI;
       if (node.value === 'e') return Math.E;
-      return vars[node.value];
+      return vars && Object.prototype.hasOwnProperty.call(vars, node.value) ? Number(vars[node.value]) : NaN;
     }
     if (node.op === 'pos') return evaluate(node.value, vars);
     if (node.op === 'neg') return -evaluate(node.value, vars);
@@ -222,7 +224,7 @@
     var primitive = Object.assign({}, track.primitive || track);
     delete primitive.from;
     delete primitive.to;
-    if (track.from && track.to) {
+    if (track.from && track.to && typeof track.to === 'object' && !Array.isArray(track.to)) {
       Object.keys(track.to).forEach(function (key) {
         primitive[key] = lerp(track.from[key], track.to[key], progress);
       });
@@ -477,7 +479,7 @@
     var h = number(primitive.height, number(primitive.radius, 60) * 2);
     var stroke = safeColor(primitive.color, theme.violet);
     ctx.strokeStyle = stroke;
-    ctx.fillStyle = safeColor(primitive.fill, 'transparent');
+    ctx.fillStyle = safeColor(primitive.fill, type === 'dot' ? stroke : 'transparent');
     ctx.lineWidth = clamp(number(primitive.lineWidth, 2.5), 1, 8);
     ctx.beginPath();
     if (type === 'circle' || type === 'dot') {
@@ -496,15 +498,15 @@
       var edgeCount = Math.max(1, points.length);
       var edgeProgress = clamp(progress, 0, 1) * edgeCount;
       points.slice(0, Math.ceil(edgeProgress)).forEach(function (point, index) {
-        var px = number(point.x, 0);
-        var py = number(point.y, 0);
+        var px = number(Array.isArray(point) ? point[0] : point.x, 0);
+        var py = number(Array.isArray(point) ? point[1] : point.y, 0);
         if (index === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       });
       if (progress >= 1) ctx.closePath();
-    } else if (type === 'arc') {
-      ctx.arc(x, y, number(primitive.radius, 60), number(primitive.startAngle, 0), number(primitive.endAngle, Math.PI) * progress);
-    } else if (type === 'angle_mark') {
-      ctx.arc(x, y, number(primitive.radius, 40), number(primitive.startAngle, 0), number(primitive.endAngle, Math.PI / 3) * progress);
+    } else if (type === 'arc' || type === 'angle_mark') {
+      var startA = number(primitive.startAngle, 0);
+      var endA = number(primitive.endAngle, type === 'arc' ? Math.PI : Math.PI / 3);
+      ctx.arc(x, y, number(primitive.radius, type === 'arc' ? 60 : 40), startA, startA + (endA - startA) * progress);
     } else if (type === 'brace') {
       var braceWidth = number(primitive.width, 100);
       var braceHeight = number(primitive.height, 22);
@@ -516,7 +518,7 @@
     } else {
       return;
     }
-    if (primitive.fill && primitive.fill !== 'transparent') ctx.fill();
+    if ((primitive.fill && primitive.fill !== 'transparent') || (type === 'dot' && primitive.fill !== 'transparent')) ctx.fill();
     ctx.stroke();
     if (primitive.glow) {
       ctx.globalAlpha = 0.13;
@@ -657,10 +659,12 @@
     var x = number(primitive.x, 680);
     var y = number(primitive.y, 120);
     var text = String(primitive.text || '').slice(0, 100);
+    ctx.font = '16px sans-serif';
     var width = clamp(number(primitive.width, ctx.measureText(text).width + 32), 80, 420);
     var height = clamp(number(primitive.height, 42), 28, 100);
     ctx.globalAlpha = clamp(progress, 0, 1);
-    ctx.fillStyle = safeColor(primitive.fill, 'rgba(30, 41, 59, 0.92)');
+    var defaultFill = theme.background === '#FFFFFF' ? 'rgba(248, 250, 252, 0.96)' : 'rgba(30, 41, 59, 0.92)';
+    ctx.fillStyle = safeColor(primitive.fill, defaultFill);
     ctx.strokeStyle = safeColor(primitive.color, theme.gold);
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -713,7 +717,7 @@
   }
 
   function renderPrimitive(ctx, primitive, theme, progress, time, assetBase, labParams, onAssetLoaded) {
-    if (!primitive || typeof primitive !== 'object') return;
+    if (!primitive || typeof primitive !== 'object' || progress <= 0.001) return;
     if (primitive.type === 'axes' || primitive.type === 'polar_grid') return renderAxes(ctx, primitive, theme, progress);
     if (primitive.type === 'curve') return renderCurve(ctx, primitive, theme, progress, time, labParams);
     if (primitive.type === 'vector') return renderVector(ctx, primitive, theme, progress);
@@ -770,8 +774,9 @@
       }
     });
     ctx.save();
-    ctx.translate(WIDTH / 2 - camera.x, HEIGHT / 2 - camera.y);
+    ctx.translate(WIDTH / 2, HEIGHT / 2);
     ctx.scale(clamp(camera.zoom, 0.25, 4), clamp(camera.zoom, 0.25, 4));
+    ctx.translate(-WIDTH / 2 - camera.x, -HEIGHT / 2 - camera.y);
     var assetBase = options.assetBase || '';
     active.forEach(function (item) {
       renderPrimitive(

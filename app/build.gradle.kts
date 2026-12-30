@@ -34,7 +34,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("onnx", "mp3")
+        noCompress += listOf("onnx", "bin", "mp3", "ogg")
     }
 }
 

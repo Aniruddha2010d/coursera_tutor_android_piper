@@ -1839,6 +1839,12 @@
     drillAnswered: false,
     labParams: {},
     labTouched: false,
+    hasLabSliders: false,
+    playerLayout: 'youtube',
+    labBarVisible: false,
+    asrBarVisible: false,
+    optionsOpen: false,
+    activeDialDrawer: '',
     piperStatus: null,
     asrState: { state: 'unavailable', modelName: 'Not installed', mode: 'command', rmsLevel: 0 },
     asrListening: false,
@@ -1869,6 +1875,146 @@
   var progressSaveTimer = null;
   var vectorStrokes = [];
   var activeStroke = null;
+  var hudHideTimer = null;
+  var playBtnMode = 'play';
+
+  function syncPlayButton(mode) {
+    if (mode) playBtnMode = mode;
+    var btn = $('btnPlay');
+    if (!btn) return;
+    var isYt = state.playerLayout === 'youtube';
+    if (playBtnMode === 'pause') {
+      btn.innerHTML = isYt ? '&#9208;' : '&#9208; Pause';
+      btn.setAttribute('aria-label', 'Pause');
+    } else if (playBtnMode === 'replay') {
+      btn.innerHTML = isYt ? '&#8635;' : '&#8635; Replay';
+      btn.setAttribute('aria-label', 'Replay');
+    } else {
+      btn.innerHTML = isYt ? '&#9654;' : '&#9654; Play';
+      btn.setAttribute('aria-label', 'Play');
+    }
+  }
+
+  function clearHudTimer() {
+    if (hudHideTimer) {
+      clearTimeout(hudHideTimer);
+      hudHideTimer = null;
+    }
+  }
+
+  function scheduleHudAutoHide() {
+    clearHudTimer();
+    if (state.playerLayout !== 'youtube' || !state.playing || state.optionsOpen || state.drawMode) return;
+    hudHideTimer = setTimeout(function() {
+      hudHideTimer = null;
+      if (state.playerLayout === 'youtube' && state.playing && !state.optionsOpen && !state.drawMode) {
+        $('playerShell').classList.remove('hud-visible');
+      }
+    }, 2800);
+  }
+
+  function setHudVisible(visible, autoHide) {
+    var shell = $('playerShell');
+    if (!shell) return;
+    if (state.playerLayout !== 'youtube') {
+      shell.classList.add('hud-visible');
+      clearHudTimer();
+      return;
+    }
+    if (state.drawMode) {
+      shell.classList.remove('hud-visible');
+      clearHudTimer();
+      return;
+    }
+    shell.classList.toggle('hud-visible', !!visible);
+    if (visible && autoHide !== false) scheduleHudAutoHide();
+    else if (!visible) clearHudTimer();
+  }
+
+  function syncAuxPanels() {
+    var showLab = state.hasLabSliders && state.labBarVisible;
+    if ($('labControlBar')) $('labControlBar').classList.toggle('hidden', !showLab);
+    if ($('btnQuickLab')) {
+      $('btnQuickLab').classList.toggle('hidden', !state.hasLabSliders);
+      $('btnQuickLab').classList.toggle('active', showLab);
+      $('btnQuickLab').setAttribute('aria-pressed', String(showLab));
+    }
+    if ($('optRowLab')) $('optRowLab').classList.toggle('hidden', !state.hasLabSliders);
+    if ($('btnToggleLabBar')) {
+      $('btnToggleLabBar').textContent = showLab ? 'Visible' : 'Hidden';
+      $('btnToggleLabBar').classList.toggle('active', showLab);
+      $('btnToggleLabBar').setAttribute('aria-pressed', String(showLab));
+    }
+    if ($('asrBarWrap')) $('asrBarWrap').classList.toggle('hidden', !state.asrBarVisible);
+    if ($('btnToggleAsrBar')) {
+      $('btnToggleAsrBar').textContent = state.asrBarVisible ? 'Visible' : 'Hidden';
+      $('btnToggleAsrBar').classList.toggle('active', state.asrBarVisible);
+      $('btnToggleAsrBar').setAttribute('aria-pressed', String(state.asrBarVisible));
+    }
+  }
+
+  function setPlayerLayout(mode, persist) {
+    state.playerLayout = mode === 'classic' ? 'classic' : 'youtube';
+    var shell = $('playerShell');
+    if (shell) {
+      shell.classList.toggle('yt-mode', state.playerLayout === 'youtube');
+      shell.classList.toggle('classic-mode', state.playerLayout === 'classic');
+    }
+    if ($('btnTogglePlayerLayout')) {
+      $('btnTogglePlayerLayout').textContent = state.playerLayout === 'youtube' ? 'YouTube' : 'Classic';
+    }
+    if (state.playerLayout === 'classic') {
+      state.labBarVisible = state.hasLabSliders;
+      state.asrBarVisible = true;
+      setHudVisible(true, false);
+    } else {
+      state.labBarVisible = false;
+      state.asrBarVisible = false;
+      setHudVisible(!state.playing, state.playing);
+    }
+    syncPlayButton();
+    syncAuxPanels();
+    if (persist) {
+      try { localStorage.setItem('tutor_player_layout', state.playerLayout); } catch (e) {}
+    }
+    requestRedraw();
+  }
+
+  function setDialDrawer(which) {
+    var next = state.activeDialDrawer === which ? '' : which;
+    state.activeDialDrawer = next;
+    var speedOpen = next === 'speed';
+    var volOpen = next === 'volume';
+    if ($('speedDialDrawer')) $('speedDialDrawer').classList.toggle('hidden', !speedOpen);
+    if ($('volumeDialDrawer')) $('volumeDialDrawer').classList.toggle('hidden', !volOpen);
+    if ($('optRowSpeed')) $('optRowSpeed').setAttribute('aria-expanded', String(speedOpen));
+    if ($('optRowVolume')) $('optRowVolume').setAttribute('aria-expanded', String(volOpen));
+    if (speedOpen) requestAnimationFrame(function() { speedDial.relayout(); });
+    if (volOpen) requestAnimationFrame(function() { volumeDial.relayout(); });
+  }
+
+  function setOptionsOpen(open) {
+    state.optionsOpen = !!open;
+    if ($('playerOptionsBackdrop')) $('playerOptionsBackdrop').classList.toggle('hidden', !state.optionsOpen);
+    if ($('playerOptionsSheet')) $('playerOptionsSheet').classList.toggle('hidden', !state.optionsOpen);
+    if ($('btnPlayerOptions')) $('btnPlayerOptions').setAttribute('aria-expanded', String(state.optionsOpen));
+    if (!state.optionsOpen) {
+      state.activeDialDrawer = '';
+      if ($('speedDialDrawer')) $('speedDialDrawer').classList.add('hidden');
+      if ($('volumeDialDrawer')) $('volumeDialDrawer').classList.add('hidden');
+      if ($('optRowSpeed')) $('optRowSpeed').setAttribute('aria-expanded', 'false');
+      if ($('optRowVolume')) $('optRowVolume').setAttribute('aria-expanded', 'false');
+      if (state.playing) scheduleHudAutoHide();
+    } else {
+      clearHudTimer();
+      setHudVisible(true, false);
+    }
+  }
+
+  function syncOptionReadouts() {
+    if ($('optSpeedVal')) $('optSpeedVal').textContent = state.speed.toFixed(2) + 'x';
+    if ($('optVolumeVal')) $('optVolumeVal').textContent = state.volume <= 0.001 ? 'Muted' : Math.round(state.volume * 100) + '%';
+  }
 
   function storageKey(cid) { return 'coursera_tutor_v3_' + cid; }
 
@@ -2109,7 +2255,7 @@
             theme: state.stageTheme,
             powerProfile: state.powerProfile,
             labParams: state.labParams,
-            activeBullet: activeBulletText,
+            activeBullet: state.captionsOn ? '' : activeBulletText,
             onAssetLoaded: requestRedraw,
             assetBase: window.location.origin + '/pack/' + encodeURIComponent(state.activeFilename || '') + '/'
           }
@@ -2155,7 +2301,7 @@
     state.playing = false;
     state.ttsPaused = false;
     setTtsBadge(false);
-    if ($('btnPlay')) $('btnPlay').innerHTML = '&#9654; Play';
+    syncPlayButton('play'); setHudVisible(true, false);
     requestRedraw();
   }
 
@@ -2234,7 +2380,7 @@
     if (sc.quizIdx !== null && sc.quizIdx !== undefined) {
       setPlaybackPosition(Math.min(s.scenes.length - 1, finishedScene + 1), 0);
       state.playing = false;
-      $('btnPlay').innerHTML = '&#9654; Play';
+      syncPlayButton('play'); setHudVisible(true, false);
       openInVideoQuiz(sc.quizIdx);
       return;
     }
@@ -2263,7 +2409,7 @@
 
     state.playing = false;
     segFraction = 1;
-    $('btnPlay').innerHTML = '&#8635; Replay';
+    syncPlayButton('replay'); setHudVisible(true, false);
     updateTimelineAndCaptions();
     requestRedraw();
   }
@@ -2333,7 +2479,7 @@
         if (activePackAudio !== packAudio) return;
         activePackAudio = null;
         state.playing = false;
-        $('btnPlay').innerHTML = '&#9654; Play';
+        syncPlayButton('play'); setHudVisible(true, false);
         showToast('Could not load the lesson audio asset.', 'error');
       };
       setTtsBadge(true, 'Playing bundled audio\u2026');
@@ -2341,7 +2487,7 @@
         if (activePackAudio !== packAudio) return;
         activePackAudio = null;
         state.playing = false;
-        $('btnPlay').innerHTML = '&#9654; Play';
+        syncPlayButton('play'); setHudVisible(true, false);
         showToast('Bundled audio playback failed: ' + String(error), 'error');
       });
       return;
@@ -2467,16 +2613,18 @@
     var cfg = customSliders.length ? {
       title: session.lab_title || 'Interactive Parameters',
       sliders: customSliders.slice(0, 12).filter(function(slider) {
-        return slider && /^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(String(slider.key || ''));
+        return slider && /^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(String(slider.key || slider.id || ''));
       }).map(function(slider) {
+        var sKey = String(slider.key || slider.id);
         var min = Number(slider.min);
         var max = Number(slider.max);
         var step = Number(slider.step);
-        var def = Number(slider.default !== undefined ? slider.default : slider.def);
+        var rawDef = slider.default !== undefined ? slider.default : (slider.def !== undefined ? slider.def : slider.value);
+        var def = Number(rawDef);
         if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return null;
         return {
-          key: String(slider.key),
-          label: String(slider.label || slider.key).slice(0, 80),
+          key: sKey,
+          label: String(slider.label || sKey).slice(0, 80),
           min: min,
           max: max,
           step: Number.isFinite(step) && step > 0 ? step : (max - min) / 100,
@@ -2487,19 +2635,24 @@
         };
       }).filter(Boolean),
       readout: function(values) {
-        return customSliders.map(function(slider) {
-          return String(slider.label || slider.key) + ': ' + values[slider.key];
+        return cfg.sliders.map(function(sl) {
+          return sl.label + ': ' + sl.fmt(values[sl.key]);
         }).join(' · ');
       }
     } : (session && session.visual ? LAB_CONFIGS[session.visual] : null);
     state.labParams = {};
     state.labTouched = false;
     if (!cfg || !cfg.sliders || !cfg.sliders.length) {
+      state.hasLabSliders = false;
+      state.labBarVisible = false;
       bar.classList.add('hidden');
       wrap.innerHTML = '';
+      syncAuxPanels();
       return;
     }
-    bar.classList.remove('hidden');
+    state.hasLabSliders = true;
+    state.labBarVisible = state.playerLayout === 'classic';
+    syncAuxPanels();
     $('labTitle').textContent = cfg.title;
     wrap.innerHTML = '';
 
@@ -2539,6 +2692,10 @@
       renderLabControls(session);
       requestRedraw();
     };
+  }
+
+  function stripProsodyTags(text) {
+    return String(text || '').replace(/\[(?:slow|emphasis|pause=\d{1,5})\]/g, '').replace(/\s+/g, ' ').trim();
   }
 
   function renderKaraokeCaption(text, fraction) {
@@ -2585,13 +2742,17 @@
     var sc = s.scenes[state.sceneIdx];
     var segs = getSceneSegments(sc);
     var seg = segs[state.segIdx];
-    renderKaraokeCaption(seg ? seg.text : '', segFraction);
+    renderKaraokeCaption(seg ? stripProsodyTags(seg.text) : '', segFraction);
     $('captionBar').classList.toggle('hidden', !state.captionsOn || !seg);
+    if ($('ytSceneBadge')) {
+      $('ytSceneBadge').textContent = 'Scene ' + (state.sceneIdx + 1) + '/' + s.scenes.length + (sc && sc.label ? ' · ' + sc.label : '');
+    }
 
     var pos = currentTimelinePosSec();
     var pct = pos.total > 0 ? Math.min(100, (pos.current / pos.total) * 100) : 0;
     $('timeReadout').textContent = fmtTime(pos.current) + ' / ' + fmtTime(pos.total);
     $('timelineFill').style.width = pct.toFixed(2) + '%';
+    if ($('ytMiniProgressFill')) $('ytMiniProgressFill').style.width = pct.toFixed(2) + '%';
     $('timelineWrap').setAttribute('aria-valuenow', String(Math.round(pct)));
 
     var chips = $('sceneStrip').querySelectorAll('.scene-chip');
@@ -2630,9 +2791,13 @@
             textSpan.innerHTML = out;
           }
         }
-        if (shouldAutoScroll && notesTabActive && !typingInNotes && typeof el.scrollIntoView === 'function') {
+        if (shouldAutoScroll && notesTabActive && !typingInNotes) {
           lastScrolledScriptKey = key;
-          try { el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+          var listEl = el.parentElement;
+          if (listEl && listEl.scrollHeight > listEl.clientHeight) {
+            var delta = el.getBoundingClientRect().top - listEl.getBoundingClientRect().top;
+            listEl.scrollTop = Math.max(0, listEl.scrollTop + delta - 8);
+          }
         }
       } else {
         el.style.removeProperty('--line-prog');
@@ -2733,15 +2898,21 @@
     $('progFill').style.width = pct + '%';
   }
 
+  function normalizeNotes(notes) {
+    if (Array.isArray(notes)) return notes;
+    return typeof notes === 'string' && notes.trim() ? notes.split(/\r?\n+/).filter(Boolean) : [];
+  }
+
   function renderNotesAndScriptTab(session) {
     var scriptItemsHtml = '';
     (session.scenes || []).forEach(function(sc, sIdx) {
       var segs = getSceneSegments(sc);
       segs.forEach(function(seg, gIdx) {
-        var formattedSeg = formatChemPhysHtml(seg.text);
+        var cleanSegText = stripProsodyTags(seg.text);
+        var formattedSeg = formatChemPhysHtml(cleanSegText);
         scriptItemsHtml += '<div class="script-line" data-scene="' + sIdx + '" data-seg="' + gIdx + '">' +
           '<span class="script-idx">S' + (sIdx + 1) + '.' + (gIdx + 1) + '</span>' +
-          '<span class="script-text" data-raw-text="' + escapeHtml(seg.text) + '" data-raw-html="' + escapeHtml(formattedSeg) + '">' + formattedSeg + '</span></div>';
+          '<span class="script-text" data-raw-text="' + escapeHtml(cleanSegText) + '" data-raw-html="' + escapeHtml(formattedSeg) + '">' + formattedSeg + '</span></div>';
       });
     });
 
@@ -2757,7 +2928,7 @@
       '</div>' +
       '<div class="card">' +
       '<h3>Whiteboard Summary Notes</h3>' +
-      '<ul class="notes-list">' + (session.notes || []).map(function(n) { return '<li>' + formatChemPhysHtml(n) + '</li>'; }).join('') + '</ul>' +
+      '<ul class="notes-list">' + normalizeNotes(session.notes).map(function(n) { return '<li>' + formatChemPhysHtml(n) + '</li>'; }).join('') + '</ul>' +
       '</div>' +
       '<div class="card">' +
       '<h3>Personal Revision Notes</h3>' +
@@ -2778,7 +2949,7 @@
         var gi = Number(line.dataset.seg);
         setPlaybackPosition(si, gi);
         state.playing = true;
-        $('btnPlay').innerHTML = '&#9208; Pause';
+        syncPlayButton('pause'); scheduleHudAutoHide();
         playCurrentSegment();
       };
     });
@@ -3176,7 +3347,7 @@
     var qz = s && s.quizzes && s.quizzes[idx || 0];
     if (!qz) return;
     state.playing = false;
-    $('btnPlay').innerHTML = '&#9654; Play';
+    syncPlayButton('play'); setHudVisible(true, false);
     stopPlaybackSpeech();
     $('modalQText').innerHTML = formatChemPhysHtml(qz.q);
     var optsWrap = $('modalOpts');
@@ -3267,7 +3438,7 @@
 
     setPlaybackPosition(sceneIdx || 0, segIdx || 0);
     state.playing = !!autoPlay;
-    $('btnPlay').innerHTML = state.playing ? '&#9208; Pause' : '&#9654; Play';
+    syncPlayButton(state.playing ? 'pause' : 'play'); setHudVisible(true, state.playing);
     if (state.playing) playCurrentSegment();
   }
 
@@ -3282,7 +3453,7 @@
     }
     stopPlaybackSpeech();
     state.playing = false;
-    $('btnPlay').innerHTML = '&#9654; Play';
+    syncPlayButton('play'); setHudVisible(true, false);
     $('sessionSkeleton').classList.remove('hidden');
     $('playerShell').classList.add('hidden');
 
@@ -3397,7 +3568,7 @@
       showToast('Voice command: Previous scene', 'info');
     } else if (cmd === 'repeat') {
       state.playing = true;
-      $('btnPlay').innerHTML = '&#9208; Pause';
+      syncPlayButton('pause'); scheduleHudAutoHide();
       playCurrentSegment();
       showToast('Voice command: Repeating line', 'info');
     } else if (cmd === 'open_quiz') {
@@ -3407,7 +3578,7 @@
       $('btnCram').click();
     } else if (transcript && state.currentSession) {
       var q = transcript.toLowerCase();
-      var notes = state.currentSession.notes || [];
+      var notes = normalizeNotes(state.currentSession.notes);
       var hit = notes.find(function(n) { return String(n).toLowerCase().indexOf(q) >= 0; });
       if (hit) {
         showToast('Match: ' + hit, 'success');
@@ -3498,6 +3669,8 @@
     state.stageTheme = v2StageEligible && evt.manifest.default_stage_theme === '3b1b_slate'
       ? '3b1b_slate' : 'academic_white';
     $('btnStageTheme').textContent = state.stageTheme === '3b1b_slate' ? 'Stage: Slate 3B1B' : 'Stage: Whiteboard';
+    var stageWrapEl = document.querySelector('.stage-wrap');
+    if (stageWrapEl) stageWrapEl.classList.toggle('slate-theme', state.stageTheme === '3b1b_slate');
     loadProgress(state.courseId);
     $('btnCram').classList.toggle('active', state.cramMode);
     $('btnCram').setAttribute('aria-pressed', String(state.cramMode));
@@ -3505,6 +3678,7 @@
     speedDial.setValue(state.speed, false, false);
     volumeDial.setValue(state.volume, false, false);
     syncMuteButton();
+    syncOptionReadouts();
     try { AndroidBridge.setPlaybackSpeed(state.speed); } catch (e) {}
     try { AndroidBridge.setPlaybackVolume(state.volume); } catch (e) {}
     $('courseTitleTop').textContent = evt.manifest.title || 'Coursera Tutor';
@@ -3547,13 +3721,13 @@
     } else if (evt.state === 'playing') {
       state.ttsPaused = false;
       state.playing = true;
-      $('btnPlay').innerHTML = '&#9208; Pause';
+      syncPlayButton('pause'); scheduleHudAutoHide();
       setTtsBadge(true, evt.backend === 'system' ? 'System TTS' : (evt.backend === 'mp3' ? 'Offline Audio' : 'Piper Neural'));
     } else if (evt.state === 'paused') {
       clearSpeechTimers();
       state.ttsPaused = true;
       state.playing = false;
-      $('btnPlay').innerHTML = '&#9654; Play';
+      syncPlayButton('play'); setHudVisible(true, false);
       setTtsBadge(true, 'Paused');
     } else if (evt.state === 'completed') {
       clearSpeechTimers();
@@ -3570,7 +3744,7 @@
       showToast(evt.error || 'Speech playback error.', 'error');
       if (state.playing) {
         state.playing = false;
-        $('btnPlay').innerHTML = '&#9654; Play';
+        syncPlayButton('play'); setHudVisible(true, false);
       }
     } else if (evt.state === 'stopped') {
       clearSpeechTimers();
@@ -3613,11 +3787,20 @@
   });
 
   window.TutorNative.on('audioFocusChanged', function(evt) {
-    if (evt.state === 'lost') {
+    if (evt.state === 'lost' || evt.state === 'becoming_noisy') {
+      if (activePackAudio) {
+        activePackAudio.pause();
+        state.ttsPaused = true;
+      }
       if (state.playing) {
         state.playing = false;
-        $('btnPlay').innerHTML = '&#9654; Play';
-        showToast('Playback paused (audio focus lost).', 'warn');
+        syncPlayButton('play'); setHudVisible(true, false);
+        showToast(
+          evt.state === 'becoming_noisy'
+            ? 'Playback paused (audio output disconnected).'
+            : 'Playback paused (audio focus lost).',
+          'warn'
+        );
       }
     }
   });
@@ -3773,6 +3956,10 @@
   // 7. Hardware Back Hook & DOM Control Wiring
   // =========================================================================
   window.handleAndroidBack = function() {
+    if (state.optionsOpen) {
+      setOptionsOpen(false);
+      return true;
+    }
     if (document.fullscreenElement || document.webkitFullscreenElement) {
       if (document.exitFullscreen) document.exitFullscreen();
       else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
@@ -3818,7 +4005,7 @@
     if (!state.currentSession) return;
     if (state.playing) {
       state.playing = false;
-      $('btnPlay').innerHTML = '&#9654; Play';
+      syncPlayButton('play'); setHudVisible(true, false);
       if (activePackAudio) {
         activePackAudio.pause();
         state.ttsPaused = true;
@@ -3833,21 +4020,21 @@
       if (state.ttsPaused && activePackAudio) {
         state.playing = true;
         state.ttsPaused = false;
-        $('btnPlay').innerHTML = '&#9208; Pause';
+        syncPlayButton('pause'); scheduleHudAutoHide();
         activePackAudio.play().catch(function(error) {
           showToast('Bundled audio resume failed: ' + String(error), 'error');
         });
       } else if (state.ttsPaused && activeUtteranceId && state.voiceOn && state.ttsBackendActive !== 'system') {
         state.playing = true;
         state.ttsPaused = false;
-        $('btnPlay').innerHTML = '&#9208; Pause';
+        syncPlayButton('pause'); scheduleHudAutoHide();
         try { AndroidBridge.resumeSpeak(); } catch (e) { playCurrentSegment(); }
       } else {
         if (segFraction >= 1 && state.sceneIdx >= state.currentSession.scenes.length - 1) {
           setPlaybackPosition(0, 0);
         }
         state.playing = true;
-        $('btnPlay').innerHTML = '&#9208; Pause';
+        syncPlayButton('pause'); scheduleHudAutoHide();
         playCurrentSegment();
       }
     }
@@ -3858,16 +4045,75 @@
     if (!state.currentSession) return;
     setPlaybackPosition(Math.max(0, state.sceneIdx - 1), 0);
     if (state.playing) playCurrentSegment();
+    scheduleHudAutoHide();
   };
 
   $('btnNextScene').onclick = function() {
     if (!state.currentSession) return;
     setPlaybackPosition(Math.min(state.currentSession.scenes.length - 1, state.sceneIdx + 1), 0);
     if (state.playing) playCurrentSegment();
+    scheduleHudAutoHide();
   };
 
-  $('btnPrevSession').onclick = function() { requestSessionLoad(state.sessionIdx - 1, false, 0, 0); };
-  $('btnNextSession').onclick = function() { requestSessionLoad(state.sessionIdx + 1, false, 0, 0); };
+  $('btnPrevSession').onclick = function() { setOptionsOpen(false); requestSessionLoad(state.sessionIdx - 1, false, 0, 0); };
+  $('btnNextSession').onclick = function() { setOptionsOpen(false); requestSessionLoad(state.sessionIdx + 1, false, 0, 0); };
+
+  // YouTube-style tap on video surface toggles HUD overlay
+  if ($('stageFrame')) {
+    $('stageFrame').addEventListener('click', function(e) {
+      if (state.playerLayout !== 'youtube' || state.drawMode) return;
+      if (e.target.closest('button, select, input, .timeline-wrap, #quizOverlay, #drawToolbar, #playerOptionsSheet, #playerOptionsBackdrop')) {
+        return;
+      }
+      var visible = $('playerShell').classList.contains('hud-visible');
+      setHudVisible(!visible, true);
+    });
+  }
+
+  if ($('btnPlayerOptions')) {
+    $('btnPlayerOptions').onclick = function(e) {
+      e.stopPropagation();
+      setOptionsOpen(!state.optionsOpen);
+    };
+  }
+  if ($('btnCloseOptions')) $('btnCloseOptions').onclick = function() { setOptionsOpen(false); };
+  if ($('playerOptionsBackdrop')) $('playerOptionsBackdrop').onclick = function() { setOptionsOpen(false); };
+  if ($('optRowSpeed')) $('optRowSpeed').onclick = function() { setDialDrawer('speed'); };
+  if ($('optRowVolume')) $('optRowVolume').onclick = function() { setDialDrawer('volume'); };
+
+  if ($('btnTogglePlayerLayout')) {
+    $('btnTogglePlayerLayout').onclick = function() {
+      setPlayerLayout(state.playerLayout === 'youtube' ? 'classic' : 'youtube', true);
+    };
+  }
+
+  function toggleLabBar() {
+    if (!state.hasLabSliders) return;
+    state.labBarVisible = !state.labBarVisible;
+    syncAuxPanels();
+    requestRedraw();
+  }
+  if ($('btnQuickLab')) {
+    $('btnQuickLab').onclick = function(e) {
+      e.stopPropagation();
+      toggleLabBar();
+      scheduleHudAutoHide();
+    };
+  }
+  if ($('btnToggleLabBar')) $('btnToggleLabBar').onclick = toggleLabBar;
+
+  if ($('btnToggleAsrBar')) {
+    $('btnToggleAsrBar').onclick = function() {
+      state.asrBarVisible = !state.asrBarVisible;
+      syncAuxPanels();
+    };
+  }
+
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && state.optionsOpen) {
+      setOptionsOpen(false);
+    }
+  });
 
   function createHorizontalScrollDial(opts) {
     var track = $(opts.trackId);
@@ -4045,6 +4291,7 @@
     formatValue: function(v) { return v.toFixed(2) + 'x'; },
     onChange: function(nextSpeed) {
       state.speed = nextSpeed;
+      syncOptionReadouts();
       updateTimelineAndCaptions();
       saveProgress();
       clearTimeout(speedApplyDebounce);
@@ -4084,6 +4331,7 @@
       state.volume = nextVol;
       if (nextVol > 0.01) state.lastNonZeroVolume = nextVol;
       syncMuteButton();
+      syncOptionReadouts();
       saveProgress();
       try { AndroidBridge.setPlaybackVolume(state.volume); } catch (err) {}
       if (activePackAudio) activePackAudio.volume = state.volume;
@@ -4134,12 +4382,17 @@
   $('btnCC').onclick = function() {
     state.captionsOn = !state.captionsOn;
     $('btnCC').classList.toggle('active', state.captionsOn);
+    $('btnCC').setAttribute('aria-pressed', String(state.captionsOn));
     updateTimelineAndCaptions();
+    requestRedraw();
+    scheduleHudAutoHide();
   };
 
   $('btnStageTheme').onclick = function() {
     state.stageTheme = state.stageTheme === '3b1b_slate' ? 'academic_white' : '3b1b_slate';
     $('btnStageTheme').textContent = state.stageTheme === '3b1b_slate' ? 'Stage: Slate 3B1B' : 'Stage: Whiteboard';
+    var swEl = document.querySelector('.stage-wrap');
+    if (swEl) swEl.classList.toggle('slate-theme', state.stageTheme === '3b1b_slate');
     requestRedraw();
   };
 
@@ -4191,13 +4444,31 @@
     $('precacheProgressMsg').textContent = 'Pre-render cancelled';
   };
 
-  $('btnDraw').onclick = function() {
-    state.drawMode = !state.drawMode;
+  function setDrawMode(enabled) {
+    state.drawMode = !!enabled;
     $('btnDraw').classList.toggle('active', state.drawMode);
+    $('btnDraw').textContent = state.drawMode ? 'Draw: ON' : 'Draw';
     drawCanvas.classList.toggle('drawing', state.drawMode);
     $('drawToolbar').classList.toggle('visible', state.drawMode);
-    if (state.drawMode) resizeDrawCanvas();
+    $('playerShell').classList.toggle('draw-active', state.drawMode);
+    if (state.drawMode) {
+      setOptionsOpen(false);
+      setHudVisible(false, false);
+      resizeDrawCanvas();
+    } else {
+      setHudVisible(true, state.playing);
+    }
+  }
+
+  $('btnDraw').onclick = function() {
+    setDrawMode(!state.drawMode);
   };
+
+  if ($('btnDoneDraw')) {
+    $('btnDoneDraw').onclick = function() {
+      setDrawMode(false);
+    };
+  }
 
   $('strokeWidthSelect').onchange = function(e) {
     state.drawWidth = parseFloat(e.target.value) || 4;
@@ -4251,12 +4522,13 @@
     var chosenSeg = Math.min(Math.max(0, segs.length - 1), Math.floor(sceneFrac * segs.length));
     setPlaybackPosition(chosenScene, chosenSeg);
     if (state.playing) playCurrentSegment();
+    scheduleHudAutoHide();
   };
 
   $('btnModalResume').onclick = function() {
     $('quizOverlay').classList.remove('open');
     state.playing = true;
-    $('btnPlay').innerHTML = '&#9208; Pause';
+    syncPlayButton('pause'); scheduleHudAutoHide();
     playCurrentSegment();
   };
   $('btnModalClose').onclick = function() { $('quizOverlay').classList.remove('open'); };
@@ -4362,6 +4634,10 @@
   // 8. Bootstrap Handshake
   // =========================================================================
   if (window.innerWidth <= 920) setSidebarOpen(false);
+  var savedLayout = 'youtube';
+  try { savedLayout = localStorage.getItem('tutor_player_layout') || 'youtube'; } catch (e) {}
+  setPlayerLayout(savedLayout, false);
+  syncOptionReadouts();
   try {
     var boot = JSON.parse(AndroidBridge.onUiReady() || '{}');
     if (boot.piper) renderPiperInfo(boot.piper);
