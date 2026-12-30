@@ -50,6 +50,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.ByteArrayInputStream
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -80,6 +81,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var androidTts: TextToSpeech? = null
     @Volatile private var androidTtsReady = false
     @Volatile private var voiceBackend: String = "piper"
+    @Volatile private var currentPowerProfile: String = "balanced"
 
     private val audioLock = Any()
     private var mediaPlayer: MediaPlayer? = null
@@ -342,6 +344,35 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler(
+                "/pack/",
+                object : WebViewAssetLoader.PathHandler {
+                    override fun handle(path: String): WebResourceResponse? {
+                        val separator = path.indexOf('/')
+                        if (separator <= 0 || separator == path.lastIndex) return null
+                        val filename = Uri.decode(path.substring(0, separator))
+                        val assetPath = Uri.decode(path.substring(separator + 1))
+                        val course = resolveSafeCourseFile(filename) ?: return null
+                        val bytes = RustBridge.readPackAsset(course.absolutePath, assetPath) ?: return null
+                        val mimeType = when (assetPath.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+                            "svg" -> "image/svg+xml"
+                            "png" -> "image/png"
+                            "webp" -> "image/webp"
+                            "jpg", "jpeg" -> "image/jpeg"
+                            "ogg", "opus" -> "audio/ogg"
+                            "mp3" -> "audio/mpeg"
+                            "json" -> "application/json"
+                            "woff2" -> "font/woff2"
+                            "ttf" -> "font/ttf"
+                            else -> "application/octet-stream"
+                        }
+                        val encoding = if (mimeType.startsWith("text/") || mimeType == "application/json" ||
+                            mimeType == "image/svg+xml"
+                        ) "UTF-8" else null
+                        return WebResourceResponse(mimeType, encoding, ByteArrayInputStream(bytes))
+                    }
+                }
+            )
             .build()
 
         piper = PiperEngine(
@@ -377,6 +408,21 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             .put("fraction", prog.fraction)
                     )
                 }
+            },
+            onPrecacheProgress = { progress ->
+                emitEvent(
+                    "ttsPrecacheProgress",
+                    JSONObject()
+                        .put("requestId", progress.requestId)
+                        .put("done", progress.done)
+                        .put("total", progress.total)
+                        .put(
+                            "percent",
+                            if (progress.total == 0) 0 else (progress.done * 100 / progress.total)
+                        )
+                        .put("cachedMb", progress.cachedMb)
+                        .put("status", progress.status)
+                )
             }
         )
         piper.initAsync()
@@ -1424,6 +1470,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             .put("pauseMs", snap.pauseMs)
             .put("cacheFiles", snap.cacheFiles)
             .put("cacheMb", snap.cacheMb)
+            .put("activeSid", snap.activeSid)
+            .put("engineName", snap.engineName)
+            .put("numSteps", snap.numSteps)
+            .put("speakerCount", snap.speakerCount)
+            .put("powerProfile", currentPowerProfile)
 
     private fun emitPiperStatus(snap: PiperStatusSnapshot) {
         emitEvent("piperStatus", piperStatusJson(snap))
@@ -1626,7 +1677,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             pendingCoursePickRequestId = requestId
             runOnUiThread {
                 pickCourseLauncher.launch(
-                    arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")
+                    arrayOf(
+                        "application/json",
+                        "application/zip",
+                        "application/x-tutorpack",
+                        "application/vnd.tutorpack+zip",
+                        "application/octet-stream",
+                        "*/*"
+                    )
                 )
             }
         }
@@ -1722,6 +1780,44 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         @JavascriptInterface
         fun setPiperTuning(threads: Int, pauseMs: Long) {
             piper.setTuning(threads, pauseMs)
+        }
+
+        @JavascriptInterface
+        fun setSpeakerSid(sid: Int) {
+            piper.setSpeakerSid(sid)
+        }
+
+        @JavascriptInterface
+        fun setSupertonicSteps(steps: Int) {
+            piper.setSupertonicSteps(steps)
+        }
+
+        @JavascriptInterface
+        fun setPowerProfile(profile: String) {
+            val normalized = profile.lowercase(Locale.ROOT)
+            currentPowerProfile =
+                if (normalized in setOf("saver", "balanced", "studio")) normalized else "balanced"
+        }
+
+        @JavascriptInterface
+        fun precacheLessonAsync(
+            requestId: String,
+            courseId: String,
+            sessionId: String,
+            textsJson: String,
+            speed: Float
+        ) {
+            piper.precacheLessonAsync(
+                requestId = requestId,
+                segmentsJson = textsJson,
+                speed = speed,
+                subject = courseSubject(courseId)
+            )
+        }
+
+        @JavascriptInterface
+        fun cancelPrecache() {
+            piper.cancelPrecache()
         }
 
         @JavascriptInterface

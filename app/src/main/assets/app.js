@@ -163,6 +163,9 @@
         threads: 2,
         pauseMs: 280,
         volume: 1.0,
+        sid: 0,
+        steps: 5,
+        precacheTimer: null,
         activeUtterance: null,
         timer: null,
         asrActive: false,
@@ -184,13 +187,17 @@
             piper: {
               ready: true,
               modelName: 'Browser Preview Speech',
+              engineName: 'Piper VITS',
               backend: mockState.backend,
               statusMessage: 'Browser preview mode (Web Speech fallback)',
               sampleRate: 22050,
               threads: mockState.threads,
               pauseMs: mockState.pauseMs,
               cacheFiles: 0,
-              cacheMb: 0
+              cacheMb: 0,
+              speakerCount: 1,
+              activeSid: mockState.sid,
+              numSteps: mockState.steps
             },
             asr: {
               ready: true,
@@ -357,6 +364,53 @@
             cacheFiles: 0, cacheMb: 0
           });
         },
+        setSpeakerSid: function(sid) { mockState.sid = Math.max(0, Number(sid) || 0); },
+        setSupertonicSteps: function(steps) { mockState.steps = Math.max(1, Math.min(12, Number(steps) || 5)); },
+        setPowerProfile: function(profile) {
+          mockEmit('ttsPowerProfile', { profile: profile });
+        },
+        precacheLessonAsync: function(requestId, courseId, sessionId, textsJson) {
+          var texts;
+          try { texts = JSON.parse(textsJson); } catch (e) { texts = []; }
+          var total = Array.isArray(texts) ? texts.length : 0;
+          var done = 0;
+          if (mockState.precacheTimer) clearInterval(mockState.precacheTimer);
+          mockState.precacheRequestId = requestId;
+          mockEmit('ttsPrecacheProgress', {
+            requestId: requestId, done: 0, total: total, percent: 0, cachedMb: 0, status: 'running'
+          });
+          mockState.precacheTimer = setInterval(function() {
+            done++;
+            mockEmit('ttsPrecacheProgress', {
+              requestId: requestId,
+              done: done,
+              total: total,
+              percent: total ? Math.round(done * 100 / total) : 100,
+              cachedMb: 0,
+              status: done >= total ? 'completed' : 'running'
+            });
+            if (done >= total) {
+              clearInterval(mockState.precacheTimer);
+              mockState.precacheTimer = null;
+              mockState.precacheRequestId = '';
+            }
+          }, 50);
+        },
+        cancelPrecache: function() {
+          if (mockState.precacheTimer) clearInterval(mockState.precacheTimer);
+          mockState.precacheTimer = null;
+          if (mockState.precacheRequestId) {
+            mockEmit('ttsPrecacheProgress', {
+              requestId: mockState.precacheRequestId,
+              done: 0,
+              total: 0,
+              percent: 0,
+              cachedMb: 0,
+              status: 'cancelled'
+            });
+          }
+          mockState.precacheRequestId = '';
+        },
         clearPiperCacheAsync: function() {
           mockEmit('appToast', { level: 'success', message: 'Preview audio cache cleared.' });
         },
@@ -462,8 +516,10 @@
 
   function drawNodeCircle(ctx, x, y, r, color) {
     ctx.save();
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.16)';
-    ctx.shadowBlur = 8;
+    ctx.fillStyle = 'rgba(29, 78, 216, 0.10)';
+    ctx.beginPath();
+    ctx.arc(x, y, r + 5, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = color;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -1588,7 +1644,8 @@
   var WhiteboardEngine = {
     render: function(canvas, session, sceneIdx, sceneProgress, animTime, activeBullet, activeStage, labParams, labTouched) {
       if (!canvas || !session || !session.scenes || !session.scenes.length) return;
-      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      var dprLimit = state.powerProfile === 'saver' ? 1.5 : (state.powerProfile === 'studio' ? 2 : 1.75);
+      var dpr = Math.min(window.devicePixelRatio || 1, dprLimit);
       var rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
       var targetW = Math.round(rect.width * dpr);
@@ -1761,6 +1818,8 @@
     lastNonZeroVolume: 1.0,
     voiceOn: true,
     voiceBackend: 'piper',
+    stageTheme: 'academic_white',
+    powerProfile: 'balanced',
     captionsOn: true,
     drawMode: false,
     drawColor: '#1D4ED8',
@@ -1785,10 +1844,12 @@
     asrListening: false,
     asrReqId: '',
     pendingManifestReqId: '',
-    pendingSessionReqId: ''
+    pendingSessionReqId: '',
+    pendingPrecacheRequestId: ''
   };
 
   var activeUtteranceId = '';
+  var activePackAudio = null;
   var testUtteranceId = '';
   var drillUtteranceId = '';
   var lastScrolledScriptKey = '';
@@ -1805,6 +1866,7 @@
   var idleTimer = null;
   var searchDebounce = null;
   var notesDebounce = null;
+  var progressSaveTimer = null;
   var vectorStrokes = [];
   var activeStroke = null;
 
@@ -1844,7 +1906,7 @@
     }
   }
 
-  function saveProgress() {
+  function persistProgressNow() {
     try {
       localStorage.setItem(storageKey(state.courseId), JSON.stringify({
         completed: state.completed,
@@ -1862,6 +1924,26 @@
       }));
     } catch (e) {}
   }
+
+  function saveProgress(flush) {
+    if (progressSaveTimer) {
+      clearTimeout(progressSaveTimer);
+      progressSaveTimer = null;
+    }
+    if (flush) {
+      persistProgressNow();
+      return;
+    }
+    progressSaveTimer = setTimeout(function() {
+      progressSaveTimer = null;
+      persistProgressNow();
+    }, 400);
+  }
+
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden) saveProgress(true);
+    else requestRedraw();
+  });
 
   function showToast(msg, level) {
     var el = $('toastBar');
@@ -1993,24 +2075,48 @@
     if (state.playing || needsRedraw) {
       if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
       if (frameHandle === null) frameHandle = requestAnimationFrame(tick);
-    } else if (idleTimer === null && frameHandle === null) {
-      idleTimer = setTimeout(function() {
-        idleTimer = null;
-        if (!document.hidden && frameHandle === null) frameHandle = requestAnimationFrame(tick);
-      }, 90);
     }
   }
 
   function tick(now) {
     frameHandle = null;
     if (document.hidden) { lastFrame = now; return; }
+    var fps = state.powerProfile === 'saver' ? 15 : (state.powerProfile === 'studio' ? 60 : 24);
+    var frameInterval = 1000 / fps;
+    if (state.playing && now - lastRenderMs < frameInterval) {
+      scheduleTick();
+      return;
+    }
     var dt = Math.min(0.1, (now - lastFrame) / 1000);
     lastFrame = now;
     animTime += dt;
 
     if (state.currentSession && (state.playing || needsRedraw || now - lastRenderMs >= 90)) {
       var pos = currentTimelinePosSec();
-      WhiteboardEngine.render(boardCanvas, state.currentSession, state.sceneIdx, pos.sceneProg, animTime, activeBullet, activeStage, state.labParams, state.labTouched);
+      var activeScene = state.currentSession.scenes[state.sceneIdx] || {};
+      if (activeScene.timeline && window.ManimLiteEngine) {
+        var sceneBullets = activeScene.bullets || [];
+        var activeBulletText = activeBullet >= 0 && activeBullet < sceneBullets.length
+          ? sceneBullets[activeBullet]
+          : (activeBullet === 99 ? 'Exam trap: ' + String(state.currentSession.trap || '') : '');
+        window.ManimLiteEngine.render(
+          boardCanvas,
+          activeScene,
+          state.segIdx,
+          segFraction,
+          animTime,
+          {
+            theme: state.stageTheme,
+            powerProfile: state.powerProfile,
+            labParams: state.labParams,
+            activeBullet: activeBulletText,
+            onAssetLoaded: requestRedraw,
+            assetBase: window.location.origin + '/pack/' + encodeURIComponent(state.activeFilename || '') + '/'
+          }
+        );
+      } else {
+        WhiteboardEngine.render(boardCanvas, state.currentSession, state.sceneIdx, pos.sceneProg, animTime, activeBullet, activeStage, state.labParams, state.labTouched);
+      }
       lastRenderMs = now;
       needsRedraw = false;
     }
@@ -2041,6 +2147,10 @@
 
   function stopLessonForSideAudio() {
     clearSpeechTimers();
+    if (activePackAudio) {
+      activePackAudio.pause();
+      activePackAudio = null;
+    }
     activeUtteranceId = '';
     state.playing = false;
     state.ttsPaused = false;
@@ -2054,12 +2164,20 @@
     activeUtteranceId = '';
     state.ttsPaused = false;
     setTtsBadge(false);
+    if (activePackAudio) {
+      activePackAudio.pause();
+      activePackAudio = null;
+    }
     try { AndroidBridge.stopSpeak(); } catch (e) {}
   }
 
   function setPlaybackPosition(sceneIdx, segIdx) {
     var s = state.currentSession;
     if (!s || !s.scenes || !s.scenes.length) return;
+    if (activePackAudio) {
+      activePackAudio.pause();
+      activePackAudio = null;
+    }
     state.sceneIdx = Math.max(0, Math.min(s.scenes.length - 1, sceneIdx));
     var segs = getSceneSegments(s.scenes[state.sceneIdx]);
     state.segIdx = Math.max(0, Math.min(Math.max(0, segs.length - 1), segIdx || 0));
@@ -2186,6 +2304,49 @@
       return;
     }
 
+    var audioRef = seg.audio_ref || (segs.length === 1 ? sc.audio_ref : '');
+    if (audioRef) {
+      if (!/^assets\/[A-Za-z0-9_./-]{1,180}$/.test(audioRef) || audioRef.split('/').indexOf('..') >= 0) {
+        showToast('Lesson audio reference is not a safe assets/ path.', 'error');
+        return;
+      }
+      var audioPath = audioRef.split('/').map(encodeURIComponent).join('/');
+      var packAudio = new Audio(
+        window.location.origin + '/pack/' + encodeURIComponent(state.activeFilename || '') + '/' + audioPath
+      );
+      activePackAudio = packAudio;
+      packAudio.playbackRate = state.speed;
+      packAudio.volume = state.volume;
+      packAudio.ontimeupdate = function() {
+        if (activePackAudio !== packAudio) return;
+        segFraction = packAudio.duration > 0 ? packAudio.currentTime / packAudio.duration : 0;
+        updateTimelineAndCaptions();
+        requestRedraw();
+      };
+      packAudio.onended = function() {
+        if (activePackAudio !== packAudio) return;
+        activePackAudio = null;
+        segFraction = 1;
+        advanceSegment();
+      };
+      packAudio.onerror = function() {
+        if (activePackAudio !== packAudio) return;
+        activePackAudio = null;
+        state.playing = false;
+        $('btnPlay').innerHTML = '&#9654; Play';
+        showToast('Could not load the lesson audio asset.', 'error');
+      };
+      setTtsBadge(true, 'Playing bundled audio\u2026');
+      packAudio.play().catch(function(error) {
+        if (activePackAudio !== packAudio) return;
+        activePackAudio = null;
+        state.playing = false;
+        $('btnPlay').innerHTML = '&#9654; Play';
+        showToast('Bundled audio playback failed: ' + String(error), 'error');
+      });
+      return;
+    }
+
     var uid = nextReqId('utt');
     activeUtteranceId = uid;
     state.ttsPaused = false;
@@ -2302,10 +2463,38 @@
   function renderLabControls(session) {
     var bar = $('labControlBar');
     var wrap = $('labSliders');
-    var cfg = session && session.visual ? LAB_CONFIGS[session.visual] : null;
+    var customSliders = session && Array.isArray(session.lab_sliders) ? session.lab_sliders : [];
+    var cfg = customSliders.length ? {
+      title: session.lab_title || 'Interactive Parameters',
+      sliders: customSliders.slice(0, 12).filter(function(slider) {
+        return slider && /^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(String(slider.key || ''));
+      }).map(function(slider) {
+        var min = Number(slider.min);
+        var max = Number(slider.max);
+        var step = Number(slider.step);
+        var def = Number(slider.default !== undefined ? slider.default : slider.def);
+        if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return null;
+        return {
+          key: String(slider.key),
+          label: String(slider.label || slider.key).slice(0, 80),
+          min: min,
+          max: max,
+          step: Number.isFinite(step) && step > 0 ? step : (max - min) / 100,
+          def: Number.isFinite(def) ? Math.max(min, Math.min(max, def)) : min,
+          fmt: function(value) {
+            return Number(value).toFixed(Number.isInteger(step) || step >= 1 ? 0 : 2) + String(slider.unit || '');
+          }
+        };
+      }).filter(Boolean),
+      readout: function(values) {
+        return customSliders.map(function(slider) {
+          return String(slider.label || slider.key) + ': ' + values[slider.key];
+        }).join(' · ');
+      }
+    } : (session && session.visual ? LAB_CONFIGS[session.visual] : null);
     state.labParams = {};
     state.labTouched = false;
-    if (!cfg) {
+    if (!cfg || !cfg.sliders || !cfg.sliders.length) {
       bar.classList.add('hidden');
       wrap.innerHTML = '';
       return;
@@ -2354,13 +2543,31 @@
 
   function renderKaraokeCaption(text, fraction) {
     var bar = $('captionBar');
-    if (!text) { bar.textContent = ''; return; }
+    if (!text) {
+      if (bar.dataset.captionText !== '') {
+        bar.textContent = '';
+        bar.dataset.captionText = '';
+      }
+      return;
+    }
     var words = String(text).trim().split(/\s+/).filter(Boolean);
     if (!words.length) { bar.textContent = ''; return; }
+    if (bar.dataset.captionText !== String(text)) {
+      var fragment = document.createDocumentFragment();
+      words.forEach(function(word, index) {
+        if (index > 0) fragment.appendChild(document.createTextNode(' '));
+        var node = document.createElement('span');
+        node.className = 'cap-word';
+        node.innerHTML = formatChemPhysHtml(word);
+        fragment.appendChild(node);
+      });
+      bar.replaceChildren(fragment);
+      bar.dataset.captionText = String(text);
+    }
     var f = Math.min(1, Math.max(0, Number(fraction || 0)));
     var activeWordIdx = f <= 0 && !state.playing ? -1 : Math.min(words.length - 1, Math.floor(f * words.length));
-    var html = '';
-    for (var i = 0; i < words.length; i++) {
+    var nodes = bar.querySelectorAll('.cap-word');
+    for (var i = 0; i < nodes.length; i++) {
       var cls = 'cap-word';
       if (activeWordIdx >= 0) {
         if (i < activeWordIdx) cls += ' cap-spoken';
@@ -2368,10 +2575,8 @@
       } else {
         cls += ' cap-spoken';
       }
-      if (i > 0) html += ' ';
-      html += '<span class="' + cls + '">' + formatChemPhysHtml(words[i]) + '</span>';
+      nodes[i].className = cls;
     }
-    bar.innerHTML = html;
   }
 
   function updateTimelineAndCaptions() {
@@ -3106,16 +3311,43 @@
       box.innerHTML =
         '<div class="kv-item"><span class="kv-label">Neural Model</span><span class="kv-value">' + escapeHtml(info.modelName || 'Unavailable') + '</span></div>' +
         '<div class="kv-item"><span class="kv-label">Engine Status</span><span class="kv-value">' + (info.ready ? 'Ready (Offline CPU)' : 'Unavailable') + '</span></div>' +
-        '<div class="kv-item"><span class="kv-label">Active Backend</span><span class="kv-value">' + (info.backend === 'system' ? 'Android System TTS' : 'Piper VITS Neural') + '</span></div>' +
+        '<div class="kv-item"><span class="kv-label">Active Backend</span><span class="kv-value">' + escapeHtml(info.engineName || (info.backend === 'system' ? 'Android System TTS' : 'Piper VITS Neural')) + '</span></div>' +
         '<div class="kv-item"><span class="kv-label">Audio Rate</span><span class="kv-value">' + (info.sampleRate || 22050) + ' Hz · ' + (info.threads || 2) + ' threads</span></div>';
     }
+    if ($('engineInfoBadge')) $('engineInfoBadge').textContent = info.engineName || 'Piper VITS';
     if ($('piperLiveLine')) $('piperLiveLine').textContent = info.statusMessage || '';
     if ($('piperCacheStats')) {
-      $('piperCacheStats').textContent = 'Cache: ' + (info.cacheFiles || 0) + ' files · ' + Number(info.cacheMb || 0).toFixed(2) + ' MB';
+      $('piperCacheStats').textContent = 'Persistent cache: ' + (info.cacheFiles || 0) + ' files · ' + Number(info.cacheMb || 0).toFixed(2) + ' / 250 MB';
     }
     if ($('voiceEngineSelect') && info.backend) $('voiceEngineSelect').value = info.backend;
     if ($('piperThreadsSelect') && info.threads) $('piperThreadsSelect').value = String(info.threads);
     if ($('piperPauseSelect') && info.pauseMs !== undefined) $('piperPauseSelect').value = String(info.pauseMs);
+    if ($('speakerSidSelect')) {
+      var speakerCount = Math.max(1, Math.min(128, Number(info.speakerCount || 1)));
+      if ($('speakerSidSelect').dataset.speakerCount !== String(speakerCount)) {
+        $('speakerSidSelect').textContent = '';
+        for (var sid = 0; sid < speakerCount; sid++) {
+          var option = document.createElement('option');
+          option.value = String(sid);
+          option.textContent = 'Speaker ' + sid;
+          $('speakerSidSelect').appendChild(option);
+        }
+        $('speakerSidSelect').dataset.speakerCount = String(speakerCount);
+      }
+      $('speakerSidSelect').value = String(info.activeSid || 0);
+      $('speakerSidControl').classList.toggle('hidden', speakerCount <= 1);
+    }
+    if ($('supertonicSteps') && info.numSteps !== undefined) {
+      $('supertonicSteps').value = String(info.numSteps);
+      $('supertonicStepsValue').textContent = String(info.numSteps);
+    }
+    if ($('supertonicStepsControl')) {
+      $('supertonicStepsControl').classList.toggle('hidden', !/supertonic/i.test(info.engineName || ''));
+    }
+    if ($('powerProfileSelect') && info.powerProfile) {
+      state.powerProfile = info.powerProfile;
+      $('powerProfileSelect').value = info.powerProfile;
+    }
   }
 
   function renderAsrUi(asr) {
@@ -3261,6 +3493,11 @@
     }
     state.manifest = evt.manifest;
     state.courseId = evt.manifest.course_id || evt.filename || 'course';
+    var v2StageEligible = Number(evt.manifest.schema_version) >= 2 &&
+      /^(math|physics|chemistry)$/i.test(String(evt.manifest.subject || ''));
+    state.stageTheme = v2StageEligible && evt.manifest.default_stage_theme === '3b1b_slate'
+      ? '3b1b_slate' : 'academic_white';
+    $('btnStageTheme').textContent = state.stageTheme === '3b1b_slate' ? 'Stage: Slate 3B1B' : 'Stage: Whiteboard';
     loadProgress(state.courseId);
     $('btnCram').classList.toggle('active', state.cramMode);
     $('btnCram').setAttribute('aria-pressed', String(state.cramMode));
@@ -3358,6 +3595,23 @@
     renderPiperInfo(evt);
   });
 
+  window.TutorNative.on('ttsPrecacheProgress', function(evt) {
+    if (evt.requestId && state.pendingPrecacheRequestId && evt.requestId !== state.pendingPrecacheRequestId) return;
+    var percent = Math.max(0, Math.min(100, Number(evt.percent || 0)));
+    $('precacheProgressBox').classList.remove('hidden');
+    $('precacheProgressPct').textContent = percent + '%';
+    $('precacheProgressFill').style.width = percent + '%';
+    $('precacheProgressMsg').textContent =
+      evt.status === 'completed' ? 'Lesson audio cached (' + Number(evt.cachedMb || 0).toFixed(1) + ' MB)' :
+      evt.status === 'error' ? 'Audio pre-render failed' :
+      evt.status === 'cancelled' ? 'Pre-render cancelled' :
+      'Pre-rendered ' + (evt.done || 0) + ' / ' + (evt.total || 0) + ' captions';
+    if (evt.status === 'completed' || evt.status === 'error' || evt.status === 'cancelled') {
+      state.pendingPrecacheRequestId = '';
+      renderPiperInfo(Object.assign({}, state.piperStatus || {}, { cacheMb: evt.cachedMb }));
+    }
+  });
+
   window.TutorNative.on('audioFocusChanged', function(evt) {
     if (evt.state === 'lost') {
       if (state.playing) {
@@ -3433,7 +3687,8 @@
   function resizeDrawCanvas() {
     var r = drawCanvas.getBoundingClientRect();
     if (!r.width || !r.height) return;
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var dprLimit = state.powerProfile === 'saver' ? 1.5 : (state.powerProfile === 'studio' ? 2 : 1.75);
+    var dpr = Math.min(window.devicePixelRatio || 1, dprLimit);
     var w = Math.round(r.width * dpr);
     var h = Math.round(r.height * dpr);
     if (drawCanvas.width !== w || drawCanvas.height !== h) {
@@ -3564,7 +3819,10 @@
     if (state.playing) {
       state.playing = false;
       $('btnPlay').innerHTML = '&#9654; Play';
-      if (state.voiceOn && activeUtteranceId && state.ttsBackendActive !== 'system') {
+      if (activePackAudio) {
+        activePackAudio.pause();
+        state.ttsPaused = true;
+      } else if (state.voiceOn && activeUtteranceId && state.ttsBackendActive !== 'system') {
         clearSpeechTimers();
         state.ttsPaused = true;
         try { AndroidBridge.pauseSpeak(); } catch (e) { stopPlaybackSpeech(); }
@@ -3572,7 +3830,14 @@
         stopPlaybackSpeech();
       }
     } else {
-      if (state.ttsPaused && activeUtteranceId && state.voiceOn && state.ttsBackendActive !== 'system') {
+      if (state.ttsPaused && activePackAudio) {
+        state.playing = true;
+        state.ttsPaused = false;
+        $('btnPlay').innerHTML = '&#9208; Pause';
+        activePackAudio.play().catch(function(error) {
+          showToast('Bundled audio resume failed: ' + String(error), 'error');
+        });
+      } else if (state.ttsPaused && activeUtteranceId && state.voiceOn && state.ttsBackendActive !== 'system') {
         state.playing = true;
         state.ttsPaused = false;
         $('btnPlay').innerHTML = '&#9208; Pause';
@@ -3786,6 +4051,7 @@
       speedApplyDebounce = setTimeout(function() {
         if (activeUtteranceId && state.voiceOn) {
           try { AndroidBridge.setPlaybackSpeed(state.speed); } catch (err) {}
+          if (activePackAudio) activePackAudio.playbackRate = state.speed;
         } else if (state.playing) {
           playCurrentSegment();
         }
@@ -3820,6 +4086,7 @@
       syncMuteButton();
       saveProgress();
       try { AndroidBridge.setPlaybackVolume(state.volume); } catch (err) {}
+      if (activePackAudio) activePackAudio.volume = state.volume;
     }
   });
   syncMuteButton();
@@ -3868,6 +4135,60 @@
     state.captionsOn = !state.captionsOn;
     $('btnCC').classList.toggle('active', state.captionsOn);
     updateTimelineAndCaptions();
+  };
+
+  $('btnStageTheme').onclick = function() {
+    state.stageTheme = state.stageTheme === '3b1b_slate' ? 'academic_white' : '3b1b_slate';
+    $('btnStageTheme').textContent = state.stageTheme === '3b1b_slate' ? 'Stage: Slate 3B1B' : 'Stage: Whiteboard';
+    requestRedraw();
+  };
+
+  $('powerProfileSelect').onchange = function(e) {
+    state.powerProfile = ['saver', 'balanced', 'studio'].indexOf(e.target.value) >= 0 ? e.target.value : 'balanced';
+    AndroidBridge.setPowerProfile(state.powerProfile);
+    if (window.ManimLiteEngine) window.ManimLiteEngine.invalidate();
+    requestRedraw();
+  };
+
+  $('speakerSidSelect').onchange = function(e) {
+    AndroidBridge.setSpeakerSid(parseInt(e.target.value, 10) || 0);
+  };
+
+  $('supertonicSteps').oninput = function(e) {
+    var steps = parseInt(e.target.value, 10) || 5;
+    $('supertonicStepsValue').textContent = String(steps);
+    AndroidBridge.setSupertonicSteps(steps);
+  };
+
+  $('btnPrecacheLesson').onclick = function() {
+    if (!state.currentSession) {
+      showToast('Load a lesson before pre-rendering its audio.', 'warn');
+      return;
+    }
+    var texts = [];
+    (state.currentSession.scenes || []).forEach(function(scene) {
+      getSceneSegments(scene).forEach(function(segment) {
+        if (segment.text) texts.push(segment.text);
+      });
+    });
+    var requestId = nextReqId('precache');
+    state.pendingPrecacheRequestId = requestId;
+    $('precacheProgressBox').classList.remove('hidden');
+    $('precacheProgressMsg').textContent = 'Pre-rendering lesson audio\u2026';
+    $('precacheProgressPct').textContent = '0%';
+    $('precacheProgressFill').style.width = '0%';
+    AndroidBridge.precacheLessonAsync(
+      requestId,
+      state.courseId,
+      state.currentSession.id || '',
+      JSON.stringify(texts),
+      state.speed
+    );
+  };
+
+  $('btnCancelPrecache').onclick = function() {
+    AndroidBridge.cancelPrecache();
+    $('precacheProgressMsg').textContent = 'Pre-render cancelled';
   };
 
   $('btnDraw').onclick = function() {

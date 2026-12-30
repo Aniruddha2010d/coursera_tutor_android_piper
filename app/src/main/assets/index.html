@@ -13,7 +13,7 @@
       <button id="btnToggleSidebar" class="btn icon-btn" type="button" aria-label="Toggle curriculum drawer" title="Curriculum">
         <span aria-hidden="true">&#9776;</span>
       </button>
-      <span class="brand-badge">RUST · PIPER AI</span>
+      <span class="brand-badge">OFFLINE · AI TUTOR</span>
       <div class="brand-text">
         <div id="courseTitleTop" class="brand-title">Coursera Tutor</div>
         <div id="courseSubTop" class="brand-sub">Offline Whiteboard &amp; Neural Voice</div>
@@ -151,10 +151,11 @@
                 <button id="btnCram" class="btn secondary" type="button" aria-pressed="false">Cram: OFF</button>
                 <button id="btnVoice" class="btn active" type="button">Voice: ON</button>
                 <select id="voiceEngineSelect" class="btn select-btn voice-select" aria-label="TTS voice engine">
-                  <option value="piper" selected>Piper Neural</option>
+                  <option value="piper" selected>Offline Neural (Auto)</option>
                   <option value="system">System TTS</option>
                 </select>
                 <button id="btnCC" class="btn active" type="button" title="Toggle captions">CC</button>
+                <button id="btnStageTheme" class="btn secondary" type="button" title="Toggle lecture stage theme">Stage: Whiteboard</button>
                 <button id="btnDraw" class="btn secondary" type="button" title="Toggle scratchpad">Draw</button>
                 <button id="btnFullscreen" class="btn icon-btn" type="button" title="Fullscreen" aria-label="Fullscreen">&#9974;</button>
                 <button id="btnPrevSession" class="btn icon-btn" type="button" title="Previous lesson" aria-label="Previous lesson">&#8592;</button>
@@ -232,13 +233,42 @@
         <section id="tabMistakes" class="tab-panel"></section>
         <section id="tabVoice" class="tab-panel">
           <div class="card">
-            <h3>Offline Piper Neural Voice Engine</h3>
+            <h3>Offline Humane Speech Engine</h3>
+            <div id="engineInfoBadge" class="engine-info-badge">Detecting local speech engine</div>
             <div id="piperInfoBox" class="kv-grid"></div>
             <div id="piperLiveLine" class="status-banner">Initializing neural speech engine&#8230;</div>
             <div class="action-wrap">
               <button id="btnTestPiper" class="btn primary" type="button">&#9654; Test Voice</button>
-              <button id="btnImportVoice" class="btn secondary" type="button">Swap Piper Voice (.tar.bz2)</button>
-              <button id="btnClearPiperCache" class="btn secondary" type="button">Clear Audio Cache</button>
+              <button id="btnImportVoice" class="btn secondary" type="button">Import Piper VITS (.tar.bz2)</button>
+              <button id="btnPrecacheLesson" class="btn secondary" type="button">Pre-Render Lesson Audio</button>
+              <button id="btnClearPiperCache" class="btn secondary" type="button">Clear Persistent Audio Cache</button>
+            </div>
+            <div class="tuning-row">
+              <span id="speakerSidControl" class="inline-tuning-control">
+                <label for="speakerSidSelect">Speaker</label>
+                <select id="speakerSidSelect" class="btn select-btn" aria-label="Speech speaker">
+                  <option value="0">Speaker 0</option>
+                </select>
+              </span>
+              <label for="powerProfileSelect">Power Profile</label>
+              <select id="powerProfileSelect" class="btn select-btn" aria-label="Animation power profile">
+                <option value="saver">Battery Saver</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="studio">Studio</option>
+              </select>
+              <span id="supertonicStepsControl" class="inline-tuning-control hidden">
+                <label for="supertonicSteps">Supertonic Steps</label>
+                <input id="supertonicSteps" type="range" min="1" max="12" value="5" aria-label="Supertonic synthesis steps" />
+                <span id="supertonicStepsValue" class="muted-meta">5</span>
+              </span>
+            </div>
+            <div id="precacheProgressBox" class="import-progress hidden" role="status" aria-live="polite">
+              <div class="import-progress-row">
+                <span id="precacheProgressMsg">Preparing audio cache&#8230;</span>
+                <span id="precacheProgressPct">0%</span>
+              </div>
+              <div class="import-track"><div id="precacheProgressFill" class="import-fill"></div></div>
+              <button id="btnCancelPrecache" class="btn mini-btn secondary" type="button">Cancel Pre-Render</button>
             </div>
             <div class="tuning-row">
               <label for="piperThreadsSelect">CPU Threads</label>
@@ -280,6 +310,7 @@
   </div>
 
   <div id="toastBar" class="toast-bar" role="status" aria-live="polite"></div>
+  <script src="stage_engine.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

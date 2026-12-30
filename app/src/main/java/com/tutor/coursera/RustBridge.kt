@@ -13,7 +13,7 @@ data class NativeResult(
 
 object RustBridge {
     private const val TAG = "RustBridge"
-    const val DEFAULT_COURSE_MAX_BYTES: Long = 50L * 1024L * 1024L
+    const val DEFAULT_COURSE_MAX_BYTES: Long = 105L * 1024L * 1024L
     const val DEFAULT_VOICE_MAX_BYTES: Long = 350L * 1024L * 1024L
     const val DEFAULT_HTTP_TIMEOUT_MS: Long = 20_000L
 
@@ -43,6 +43,7 @@ object RustBridge {
     external fun nativeListCourseCatalog(coursesDir: String): String
     external fun nativeLoadCourseManifest(coursePath: String): String
     external fun nativeLoadSessionPayload(coursePath: String, sessionIndex: Int): String
+    external fun nativeReadPackAsset(coursePath: String, assetRelPath: String): ByteArray?
     external fun nativeExtractPiperTarBz2(tarBz2Path: String, destDir: String, maxBytes: Long): String
     external fun nativeAsrInit(modelDir: String, numThreads: Int): String
     external fun nativeAsrProcessPcm(pcm16Le: ByteArray, sampleRate: Int, isFinal: Boolean): String
@@ -73,6 +74,19 @@ object RustBridge {
 
     fun loadSessionPayload(coursePath: String, sessionIndex: Int): NativeResult =
         invokeSafe { nativeLoadSessionPayload(coursePath, sessionIndex) }
+
+    fun readPackAsset(coursePath: String, assetRelPath: String): ByteArray? {
+        if (!isLoaded) {
+            Log.e(TAG, loadError ?: "Native core library is not loaded.")
+            return null
+        }
+        return try {
+            nativeReadPackAsset(coursePath, assetRelPath)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Native asset read failed", t)
+            null
+        }
+    }
 
     fun extractPiperTarBz2(
         tarBz2Path: String,

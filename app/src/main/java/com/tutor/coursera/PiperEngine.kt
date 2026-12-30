@@ -5,8 +5,10 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import android.util.Log
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import kotlinx.coroutines.CancellationException
@@ -20,6 +22,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -41,7 +44,11 @@ data class PiperStatusSnapshot(
     val threads: Int,
     val pauseMs: Long,
     val cacheFiles: Int,
-    val cacheMb: Double
+    val cacheMb: Double,
+    val activeSid: Int = 0,
+    val engineName: String = "Piper VITS",
+    val numSteps: Int = 5,
+    val speakerCount: Int = 1
 )
 
 data class TtsStateEvent(
@@ -62,12 +69,22 @@ data class TtsProgressEvent(
     val fraction: Double
 )
 
+data class TtsPrecacheProgressEvent(
+    val requestId: String,
+    val done: Int,
+    val total: Int,
+    val cachedMb: Double,
+    val status: String
+)
+
 private data class PlannedSentence(
     val index: Int,
     val text: String,
     val charStart: Int,
     val charEnd: Int,
-    val estMs: Long
+    val estMs: Long,
+    val pauseAfterMs: Long,
+    val rateMul: Float
 )
 
 private data class LoadedPiperModel(
@@ -75,7 +92,9 @@ private data class LoadedPiperModel(
     val modelDir: File,
     val modelName: String,
     val modelKey: String,
-    val sampleRate: Int
+    val sampleRate: Int,
+    val engineName: String,
+    val speakerCount: Int
 )
 
 class PiperEngine(
@@ -83,6 +102,7 @@ class PiperEngine(
     private val onStatusChanged: (PiperStatusSnapshot) -> Unit,
     private val onStateChanged: (TtsStateEvent) -> Unit,
     private val onProgress: (TtsProgressEvent) -> Unit,
+    private val onPrecacheProgress: (TtsPrecacheProgressEvent) -> Unit = {},
     numThreads: Int = 2,
     pauseMs: Long = 280L
 ) {
@@ -116,7 +136,9 @@ class PiperEngine(
     private val stateLock = Any()
     private val cacheLock = Any()
 
-    private val maxCacheBytes = 75L * 1024L * 1024L
+    @Volatile
+    var maxCacheBytes: Long = 250L * 1024L * 1024L
+        private set
     private val speechGeneration = AtomicLong(0L)
     private val foregroundDemand = AtomicInteger(0)
     private val released = AtomicBoolean(false)
@@ -134,6 +156,12 @@ class PiperEngine(
     private var prefetchJob: Job? = null
 
     @Volatile
+    private var precacheJob: Job? = null
+
+    @Volatile
+    private var activePrecacheRequestId: String? = null
+
+    @Volatile
     private var currentUtteranceId: String? = null
 
     @Volatile
@@ -147,6 +175,14 @@ class PiperEngine(
 
     @Volatile
     var pauseMs: Long = pauseMs.coerceIn(0L, 800L)
+        private set
+
+    @Volatile
+    var activeSid: Int = 0
+        private set
+
+    @Volatile
+    var numSteps: Int = 5
         private set
 
     @Volatile
@@ -186,7 +222,11 @@ class PiperEngine(
             threads = numThreads,
             pauseMs = pauseMs,
             cacheFiles = files,
-            cacheMb = mb
+            cacheMb = mb,
+            activeSid = activeSid,
+            numSteps = numSteps,
+            engineName = model?.engineName ?: "Unavailable",
+            speakerCount = model?.speakerCount ?: 1
         )
     }
 
@@ -267,7 +307,7 @@ class PiperEngine(
                 val minBuf = AudioTrack.getMinBufferSize(
                     sr,
                     AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_FLOAT
+                    AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(sr)
 
                 track = AudioTrack.Builder()
@@ -279,12 +319,12 @@ class PiperEngine(
                     )
                     .setAudioFormat(
                         AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setSampleRate(sr)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(minBuf * 2)
+                    .setBufferSizeInBytes(minBuf * 4)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
 
@@ -306,7 +346,8 @@ class PiperEngine(
                     if (!isActive || !isCurrentGeneration(myGen)) break
 
                     val remainingEstMs = sentences.drop(index + 1).sumOf { it.estMs }
-                    val key = cacheKey(model.modelKey, sentence.text, clampedSpeed)
+                    val sentenceSpeed = (clampedSpeed * sentence.rateMul).coerceIn(0.5f, 2.0f)
+                    val key = cacheKey(model.modelKey, activeSid, sentenceSpeed, numSteps, sentence.text)
                     val cached = readCache(key)
                     val sentenceDurationMs: Long
 
@@ -348,7 +389,7 @@ class PiperEngine(
                             sentence = sentence,
                             sentenceIndex = index,
                             sentenceCount = sentences.size,
-                            speed = clampedSpeed,
+                            speed = sentenceSpeed,
                             cacheKeyValue = key,
                             generation = myGen,
                             utteranceId = utteranceId,
@@ -362,15 +403,10 @@ class PiperEngine(
 
                     playedMsBeforeSentence += sentenceDurationMs
 
-                    if (index < sentences.lastIndex && pauseMs > 0L && isCurrentGeneration(myGen)) {
-                        val pauseTarget = pauseMs
-                        var waited = 0L
-                        while (waited < pauseTarget && isActive && isCurrentGeneration(myGen)) {
-                            awaitIfPaused(myGen)
-                            val step = minOf(40L, pauseTarget - waited)
-                            delay(step)
-                            waited += step
-                        }
+                    if (index < sentences.lastIndex && sentence.pauseAfterMs > 0L && isCurrentGeneration(myGen)) {
+                        awaitIfPaused(myGen)
+                        delay(sentence.pauseAfterMs)
+                        awaitIfPaused(myGen)
                     }
                 }
 
@@ -500,7 +536,8 @@ class PiperEngine(
             for (sentence in sentences) {
                 if (!isActive || released.get() || loadedModel !== model) return@launch
                 if (foregroundDemand.get() > 0) return@launch
-                val key = cacheKey(model.modelKey, sentence.text, clampedSpeed)
+                val sentenceSpeed = (clampedSpeed * sentence.rateMul).coerceIn(0.5f, 2.0f)
+                val key = cacheKey(model.modelKey, activeSid, sentenceSpeed, numSteps, sentence.text)
                 if (readCache(key) != null) continue
 
                 val pcm = ByteArrayOutputStream()
@@ -516,14 +553,14 @@ class PiperEngine(
                     }
                     model.engine.generateWithCallback(
                         text = sentence.text,
-                        sid = 0,
-                        speed = clampedSpeed
+                        sid = activeSid,
+                        speed = sentenceSpeed
                     ) { chunk: FloatArray ->
                         if (!isActive || released.get() || loadedModel !== model || foregroundDemand.get() > 0) {
                             aborted = true
                             0
                         } else {
-                            if (chunk.isNotEmpty()) pcm.write(floatBytes(chunk))
+                            if (chunk.isNotEmpty()) pcm.write(shortBytes(floatsToShorts(chunk)))
                             1
                         }
                     }
@@ -532,6 +569,114 @@ class PiperEngine(
                     writeCache(key, pcm.toByteArray())
                 }
             }
+        }
+    }
+
+    fun precacheLessonAsync(
+        requestId: String,
+        segmentsJson: String,
+        speed: Float,
+        subject: String = ""
+    ) {
+        if (released.get()) return
+        val model = loadedModel
+        if (model == null) {
+            onPrecacheProgress(TtsPrecacheProgressEvent(requestId, 0, 0, cacheStats().second, "error"))
+            return
+        }
+        val texts = try {
+            val array = JSONArray(segmentsJson)
+            (0 until array.length()).mapNotNull { index ->
+                val value = array.opt(index)
+                when (value) {
+                    is String -> value
+                    is org.json.JSONObject -> value.optString("text").takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }
+        } catch (error: Exception) {
+            onPrecacheProgress(TtsPrecacheProgressEvent(requestId, 0, 0, cacheStats().second, "error"))
+            return
+        }
+        val sentences = texts.flatMap { buildSpeechPlan(it, subject) }
+        val clampedSpeed = speed.coerceIn(0.5f, 2.0f)
+        precacheJob?.cancel()
+        activePrecacheRequestId = requestId
+        precacheJob = prefetchScope.launch {
+            var done = 0
+            try {
+                onPrecacheProgress(
+                    TtsPrecacheProgressEvent(requestId, done, sentences.size, cacheStats().second, "running")
+                )
+                for (sentence in sentences) {
+                    if (!isActive || released.get() || loadedModel !== model) return@launch
+                    val sentenceSpeed = (clampedSpeed * sentence.rateMul).coerceIn(0.5f, 2.0f)
+                    val key = cacheKey(model.modelKey, activeSid, sentenceSpeed, numSteps, sentence.text)
+                    if (readCache(key) == null) {
+                        val pcm = ByteArrayOutputStream()
+                        var aborted = false
+                        synchronized(synthesisLock) {
+                            if (!isActive || released.get() || loadedModel !== model) {
+                                aborted = true
+                            } else {
+                                model.engine.generateWithCallback(
+                                    text = sentence.text,
+                                    sid = activeSid,
+                                    speed = sentenceSpeed
+                                ) { chunk: FloatArray ->
+                                    if (!isActive || released.get() || loadedModel !== model) {
+                                        aborted = true
+                                        0
+                                    } else {
+                                        if (chunk.isNotEmpty()) pcm.write(shortBytes(floatsToShorts(chunk)))
+                                        1
+                                    }
+                                }
+                            }
+                        }
+                        if (aborted) return@launch
+                        if (pcm.size() > 0) writeCache(key, pcm.toByteArray())
+                    }
+                    done++
+                    onPrecacheProgress(
+                        TtsPrecacheProgressEvent(
+                            requestId,
+                            done,
+                            sentences.size,
+                            cacheStats().second,
+                            "running"
+                        )
+                    )
+                }
+                onPrecacheProgress(
+                    TtsPrecacheProgressEvent(
+                        requestId,
+                        done,
+                        sentences.size,
+                        cacheStats().second,
+                        "completed"
+                    )
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("PiperEngine", "Lesson audio pre-render failed", error)
+                onPrecacheProgress(
+                    TtsPrecacheProgressEvent(requestId, done, sentences.size, cacheStats().second, "error")
+                )
+            } finally {
+                if (activePrecacheRequestId == requestId) activePrecacheRequestId = null
+            }
+        }
+    }
+
+    fun cancelPrecache() {
+        val requestId = activePrecacheRequestId
+        precacheJob?.cancel()
+        precacheJob = null
+        activePrecacheRequestId = null
+        if (!requestId.isNullOrBlank()) {
+            onPrecacheProgress(TtsPrecacheProgressEvent(requestId, 0, 0, cacheStats().second, "cancelled"))
         }
     }
 
@@ -546,6 +691,22 @@ class PiperEngine(
         } else {
             onStatusChanged(snapshot())
         }
+    }
+
+    fun setSpeakerSid(sid: Int) {
+        activeSid = sid.coerceIn(0, ((loadedModel?.speakerCount ?: 1) - 1).coerceAtLeast(0))
+        onStatusChanged(snapshot())
+    }
+
+    fun setSupertonicSteps(steps: Int) {
+        numSteps = steps.coerceIn(1, 20)
+        onStatusChanged(snapshot())
+    }
+
+    fun setCacheLimitMb(limitMb: Int) {
+        maxCacheBytes = limitMb.coerceIn(25, 2048).toLong() * 1024L * 1024L
+        synchronized(cacheLock) { evictOldCacheFiles() }
+        onStatusChanged(snapshot())
     }
 
     fun clearCacheAsync(onComplete: (() -> Unit)? = null) {
@@ -565,6 +726,7 @@ class PiperEngine(
         if (!released.compareAndSet(false, true)) return
         cancelActivePlayback(emitStoppedForPrevious = false)
         prefetchJob?.cancel()
+        cancelPrecache()
         synthScope.cancel()
         audioScope.cancel()
         prefetchScope.cancel()
@@ -630,7 +792,7 @@ class PiperEngine(
         remainingEstMs: Long,
         totalEstimatedMs: Long
     ): Long {
-        val chunkChannel = Channel<FloatArray>(Channel.UNLIMITED)
+        val chunkChannel = Channel<ShortArray>(capacity = 8)
         foregroundDemand.incrementAndGet()
 
         val producerJob = synthScope.launch {
@@ -644,7 +806,7 @@ class PiperEngine(
                     }
                     model.engine.generateWithCallback(
                         text = sentence.text,
-                        sid = 0,
+                        sid = activeSid,
                         speed = speed
                     ) { chunk: FloatArray ->
                         if (!isCurrentGeneration(generation) || loadedModel !== model) {
@@ -652,9 +814,9 @@ class PiperEngine(
                             0
                         } else {
                             if (chunk.isNotEmpty()) {
-                                val copy = chunk.copyOf()
-                                pcm.write(floatBytes(copy))
-                                chunkChannel.trySend(copy)
+                                val copy = floatsToShorts(chunk)
+                                pcm.write(shortBytes(copy))
+                                runBlocking { chunkChannel.send(copy) }
                             }
                             1
                         }
@@ -674,7 +836,7 @@ class PiperEngine(
 
         var playedSamples = 0L
         var lastEmitSamples = 0L
-        val emitIntervalSamples = (sampleRate * 0.12).toLong().coerceAtLeast(1024L)
+        val emitIntervalSamples = (sampleRate * 0.22).toLong().coerceAtLeast(1024L)
         val initialTotal = (baseElapsedMs + sentence.estMs + remainingEstMs).coerceAtLeast(totalEstimatedMs)
 
         onProgress(
@@ -746,7 +908,7 @@ class PiperEngine(
 
     private suspend fun writeSamplesCancellable(
         track: AudioTrack,
-        samples: FloatArray,
+        samples: ShortArray,
         sampleRate: Int,
         generation: Long,
         utteranceId: String,
@@ -759,7 +921,7 @@ class PiperEngine(
         val chunkSize = 1024
         var offset = 0
         var lastEmitOffset = 0
-        val emitIntervalSamples = (sampleRate * 0.12).toInt().coerceAtLeast(chunkSize)
+        val emitIntervalSamples = (sampleRate * 0.22).toInt().coerceAtLeast(chunkSize)
 
         while (offset < samples.size) {
             if (!isCurrentGeneration(generation)) return false
@@ -808,7 +970,9 @@ class PiperEngine(
                         text = text,
                         charStart = item.optInt("char_start", 0),
                         charEnd = item.optInt("char_end", text.length),
-                        estMs = item.optLong("est_ms", 1800L).coerceAtLeast(400L)
+                        estMs = item.optLong("est_ms", 1800L).coerceAtLeast(400L),
+                        pauseAfterMs = item.optLong("pause_after_ms", pauseMs).coerceIn(0L, 10_000L),
+                        rateMul = item.optDouble("rate_mul", 1.0).toFloat().coerceIn(0.5f, 2.0f)
                     )
                 )
             }
@@ -819,25 +983,52 @@ class PiperEngine(
         if (trimmed.isEmpty()) return emptyList()
         val words = trimmed.split(Regex("\\s+")).size.coerceAtLeast(1)
         val estMs = ((words / 2.55).coerceAtLeast(1.2) * 1000.0).toLong()
-        return listOf(PlannedSentence(0, trimmed, 0, trimmed.length, estMs))
+        return listOf(PlannedSentence(0, trimmed, 0, trimmed.length, estMs, pauseMs, 1.0f))
     }
 
     private fun loadFromDirectory(root: File) {
-        val onnx = findOnnxFile(root)
+        val kokoroOnnx = findKokoroModel(root)
+        val onnx = kokoroOnnx ?: findOnnxFile(root)
         if (onnx == null) {
-            swapModel(null, "No Piper .onnx model found (import a .tar.bz2 voice).")
+            val message = if (hasSupertonicArtifacts(root)) {
+                "Supertonic model files detected, but this build's pinned sherpa-onnx 1.12.21 does not include the Supertonic runtime. Install Kokoro or Piper VITS files for offline speech."
+            } else {
+                "No supported offline .onnx voice model found."
+            }
+            swapModel(null, message)
             return
         }
         val modelDir = onnx.parentFile ?: root
         val tokens = File(modelDir, "tokens.txt")
         val espeakDir = File(modelDir, "espeak-ng-data")
-        if (!tokens.isFile || !espeakDir.isDirectory) {
-            swapModel(null, "Incomplete Piper model folder (need tokens.txt & espeak-ng-data).")
+        val voices = File(modelDir, "voices.bin")
+        val isKokoro = kokoroOnnx != null
+        if (!tokens.isFile || (!isKokoro && !espeakDir.isDirectory)) {
+            swapModel(null, "Incomplete voice folder (need tokens.txt and the model's required data files).")
             return
         }
 
-        val config = OfflineTtsConfig(
-            model = OfflineTtsModelConfig(
+        val lexicons = modelDir.listFiles()
+            .orEmpty()
+            .filter { it.isFile && it.name.startsWith("lexicon-") && it.extension.equals("txt", true) }
+            .sortedBy { it.name }
+            .joinToString(",") { it.absolutePath }
+        val modelConfig = if (isKokoro) {
+            OfflineTtsModelConfig(
+                kokoro = OfflineTtsKokoroModelConfig(
+                    model = onnx.absolutePath,
+                    voices = voices.absolutePath,
+                    tokens = tokens.absolutePath,
+                    dataDir = if (espeakDir.isDirectory) espeakDir.absolutePath else "",
+                    lexicon = lexicons,
+                    lang = "en-us"
+                ),
+                numThreads = numThreads,
+                debug = false,
+                provider = "cpu"
+            )
+        } else {
+            OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
                     model = onnx.absolutePath,
                     lexicon = "",
@@ -848,18 +1039,35 @@ class PiperEngine(
                 debug = false,
                 provider = "cpu"
             )
+        }
+        val config = OfflineTtsConfig(
+            model = modelConfig
         )
 
+        synchronized(synthesisLock) {
+            loadedModel?.engine?.release()
+            loadedModel = null
+        }
         val newEngine = OfflineTts(assetManager = null, config = config)
         val sr = newEngine.sampleRate().coerceAtLeast(16000)
+        val speakerCount = newEngine.numSpeakers().coerceAtLeast(1)
+        activeSid = activeSid.coIn(0, speakerCount - 1)
         val modelName = onnx.nameWithoutExtension
-        val modelKey = "${onnx.canonicalPath}|${onnx.length()}|${onnx.lastModified()}"
+        val modelKey = listOf(onnx, tokens, voices, File(modelDir, "espeak-ng-data"))
+            .filter { it.exists() }
+            .joinToString("|") { "${it.canonicalPath}:${it.length()}:${it.lastModified()}" } +
+            "|${lexicons.split(',').filter(String::isNotBlank).joinToString("|") { path ->
+                val file = File(path)
+                "${file.canonicalPath}:${file.length()}:${file.lastModified()}"
+            }}"
         val loaded = LoadedPiperModel(
             engine = newEngine,
             modelDir = modelDir,
             modelName = modelName,
             modelKey = modelKey,
-            sampleRate = sr
+            sampleRate = sr,
+            engineName = if (isKokoro) "Kokoro" else "Piper VITS",
+            speakerCount = speakerCount
         )
 
         if (released.get()) {
@@ -891,9 +1099,31 @@ class PiperEngine(
     }
 
     private fun isModelDirValid(root: File): Boolean {
+        if (findKokoroModel(root) != null) return true
         val onnx = findOnnxFile(root) ?: return false
         val modelDir = onnx.parentFile ?: root
         return File(modelDir, "tokens.txt").isFile && File(modelDir, "espeak-ng-data").isDirectory
+    }
+
+    private fun findKokoroModel(root: File): File? {
+        if (!root.isDirectory) return null
+        return root.walkTopDown()
+            .filter { it.isFile && it.extension.equals("onnx", true) }
+            .sortedBy { it.absolutePath }
+            .firstOrNull { model ->
+                val dir = model.parentFile ?: return@firstOrNull false
+                File(dir, "voices.bin").isFile && File(dir, "tokens.txt").isFile
+            }
+    }
+
+    private fun hasSupertonicArtifacts(root: File): Boolean {
+        if (!root.isDirectory) return false
+        val files = root.walkTopDown().filter { it.isFile }.toList()
+        return files.any { it.name.equals("tts.json", true) } &&
+            files.any {
+                it.name.equals("voice.bin", true) ||
+                    it.name.contains("duration_predictor", ignoreCase = true)
+            }
     }
 
     private fun extractBundledAssetsAtomically(targetDir: File) {
@@ -927,7 +1157,7 @@ class PiperEngine(
         }
     }
 
-    private fun cacheDirectory(): File = File(context.cacheDir, "piper_cache").apply { mkdirs() }
+    private fun cacheDirectory(): File = File(context.filesDir, "tts_cache").apply { mkdirs() }
 
     private fun cacheStats(): Pair<Int, Double> = synchronized(cacheLock) {
         val files = cacheDirectory().listFiles()
@@ -937,9 +1167,15 @@ class PiperEngine(
         files.size to (bytes.toDouble() / (1024.0 * 1024.0))
     }
 
-    private fun cacheKey(modelKey: String, sentence: String, speed: Float): String {
+    private fun cacheKey(
+        modelKey: String,
+        sid: Int,
+        speed: Float,
+        steps: Int,
+        sentence: String
+    ): String {
         val speedRounded = String.format(Locale.US, "%.2f", speed)
-        val source = "$modelKey\u001f$speedRounded\u001f$sentence"
+        val source = "$modelKey|$sid|$speedRounded|$steps|$sentence"
         return MessageDigest.getInstance("SHA-256")
             .digest(source.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -947,14 +1183,14 @@ class PiperEngine(
 
     private fun cacheFile(key: String) = File(cacheDirectory(), "$key.pcm")
 
-    private fun readCache(key: String): FloatArray? = synchronized(cacheLock) {
+    private fun readCache(key: String): ShortArray? = synchronized(cacheLock) {
         val file = cacheFile(key)
-        if (!file.isFile || file.length() == 0L || file.length() % Float.SIZE_BYTES != 0L) {
+        if (!file.isFile || file.length() == 0L || file.length() % Short.SIZE_BYTES != 0L) {
             return@synchronized null
         }
         val bytes = file.readBytes()
         file.setLastModified(System.currentTimeMillis())
-        bytesToFloats(bytes)
+        bytesToShorts(bytes)
     }
 
     private fun writeCache(key: String, bytes: ByteArray) {
@@ -965,13 +1201,11 @@ class PiperEngine(
             val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
             try {
                 FileOutputStream(tmp).use { it.write(bytes) }
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                }
+                if (!tmp.renameTo(target)) throw IllegalStateException("Atomic cache rename failed for ${target.name}")
                 evictOldCacheFiles()
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 tmp.delete()
+                Log.e("PiperEngine", "Could not persist synthesized audio cache entry", error)
             }
         }
     }
@@ -989,16 +1223,22 @@ class PiperEngine(
         }
     }
 
-    private fun floatBytes(samples: FloatArray): ByteArray {
-        val bytes = ByteArray(samples.size * Float.SIZE_BYTES)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(samples)
+    private fun floatsToShorts(samples: FloatArray): ShortArray =
+        ShortArray(samples.size) { index ->
+            (samples[index].coerceIn(-1.0f, 1.0f) * Short.MAX_VALUE).toInt().toShort()
+        }
+
+    private fun shortBytes(samples: ShortArray): ByteArray {
+        val bytes = ByteArray(samples.size * Short.SIZE_BYTES)
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        samples.forEach(buffer::putShort)
         return bytes
     }
 
-    private fun bytesToFloats(bytes: ByteArray): FloatArray {
-        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-        val samples = FloatArray(buffer.remaining())
-        buffer.get(samples)
+    private fun bytesToShorts(bytes: ByteArray): ShortArray {
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val samples = ShortArray(buffer.remaining() / Short.SIZE_BYTES)
+        buffer.asShortBuffer().get(samples)
         return samples
     }
 

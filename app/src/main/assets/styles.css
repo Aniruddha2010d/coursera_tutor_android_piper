@@ -270,7 +270,6 @@ html, body {
   position: fixed;
   inset: 60px 0 0 0;
   background: rgba(15, 23, 42, 0.35);
-  backdrop-filter: blur(2px);
   z-index: 32;
 }
 
@@ -332,6 +331,39 @@ html, body {
   width: 0%;
   background: var(--primary);
   transition: width 0.2s ease;
+}
+
+.engine-info-badge {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-blue);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  padding: 4px 9px;
+  margin: 0 0 10px;
+}
+
+.inline-tuning-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#supertonicSteps {
+  width: 120px;
+  accent-color: var(--primary);
+}
+
+#precacheProgressBox {
+  margin-top: 12px;
+}
+
+#btnCancelPrecache {
+  margin-top: 8px;
 }
 
 .curriculum {
@@ -680,7 +712,6 @@ html, body {
   color: #FFFFFF;
   text-align: center;
   z-index: 8;
-  backdrop-filter: blur(4px);
 }
 
 /* Quiz Overlay */
@@ -689,7 +720,6 @@ html, body {
   inset: 0;
   z-index: 15;
   background: rgba(15, 23, 42, 0.62);
-  backdrop-filter: blur(4px);
   display: none;
   align-items: center;
   justify-content: center;

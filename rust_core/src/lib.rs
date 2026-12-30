@@ -1,6 +1,6 @@
 use bzip2::read::BzDecoder;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -15,10 +15,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tar::{Archive, EntryType};
 use zip::ZipArchive;
 
-const DEFAULT_COURSE_MAX_BYTES: u64 = 50 * 1024 * 1024;
+const DEFAULT_COURSE_MAX_BYTES: u64 = 105 * 1024 * 1024;
 const DEFAULT_VOICE_MAX_BYTES: u64 = 350 * 1024 * 1024;
 const DEFAULT_HTTP_TIMEOUT_MS: u64 = 20_000;
 const MAX_ZIP_ENTRIES: usize = 512;
+const MAX_TUTORPACK_ENTRIES: usize = 2048;
+const MAX_TUTORPACK_UNPACKED_BYTES: u64 = 200 * 1024 * 1024;
+const MAX_TUTORPACK_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TAR_ENTRIES: usize = 4096;
 
 #[derive(Debug)]
@@ -198,6 +201,66 @@ struct CourseManifestFile {
     sessions: Vec<SessionMetaRaw>,
 }
 
+#[derive(Debug, Deserialize)]
+struct TutorPackManifest {
+    schema_version: u32,
+    course_id: String,
+    title: String,
+    #[serde(default)]
+    subtitle: String,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    subject: String,
+    #[serde(default = "default_hours")]
+    total_hours: u32,
+    default_stage_theme: String,
+    #[serde(default)]
+    preferred_voice: Option<serde_json::Value>,
+    lessons: Vec<TutorPackLesson>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TutorPackLesson {
+    index: usize,
+    id: String,
+    #[serde(default)]
+    hour: u32,
+    #[serde(default, alias = "hourTitle")]
+    hour_title: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    section: String,
+    #[serde(default)]
+    pages: serde_json::Value,
+    #[serde(default)]
+    duration: serde_json::Value,
+    entry: String,
+    #[serde(default, rename = "sceneCount")]
+    scene_count: usize,
+    #[serde(default, rename = "quizCount")]
+    quiz_count: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct TutorPackLessonMeta<'a> {
+    index: usize,
+    id: &'a str,
+    hour: u32,
+    #[serde(rename = "hourTitle")]
+    hour_title: &'a str,
+    title: &'a str,
+    section: &'a str,
+    pages: &'a serde_json::Value,
+    duration: &'a serde_json::Value,
+    entry: &'a str,
+    #[serde(rename = "sceneCount")]
+    scene_count: usize,
+    #[serde(rename = "quizCount")]
+    quiz_count: usize,
+}
+
 #[derive(Debug, Serialize)]
 struct SessionMeta {
     index: usize,
@@ -224,6 +287,8 @@ struct SpeechSentence {
     char_start: usize,
     char_end: usize,
     est_ms: u64,
+    pause_after_ms: u64,
+    rate_mul: f32,
 }
 
 fn default_schema() -> u32 {
@@ -263,7 +328,10 @@ fn unique_nonce() -> u128 {
 fn parse_course_pack(raw: &str) -> Result<CoursePack, ApiError> {
     if let Ok(pack) = serde_json::from_str::<CoursePack>(raw) {
         if pack.sessions.is_empty() {
-            return Err(ApiError::new("INVALID_JSON", "CoursePack contains 0 sessions."));
+            return Err(ApiError::new(
+                "INVALID_JSON",
+                "CoursePack contains 0 sessions.",
+            ));
         }
         return Ok(pack);
     }
@@ -301,8 +369,9 @@ fn write_course_pack_atomic(
     let tmp_path = courses_dir.join(format!(".{filename}.{}.tmp", unique_nonce()));
 
     let write_res = (|| -> Result<u64, ApiError> {
-        let file = File::create(&tmp_path)
-            .map_err(|e| ApiError::new("IO_ERROR", format!("Create temp course file failed: {e}")))?;
+        let file = File::create(&tmp_path).map_err(|e| {
+            ApiError::new("IO_ERROR", format!("Create temp course file failed: {e}"))
+        })?;
         let mut writer = BufWriter::new(file);
         serde_json::to_writer(&mut writer, pack)
             .map_err(|e| ApiError::new("IO_ERROR", format!("Serialize course failed: {e}")))?;
@@ -361,7 +430,11 @@ fn file_mtime_secs(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-fn read_meta_sidecar(course_path: &Path, expected_size: u64, expected_mtime: u64) -> Option<CourseSummary> {
+fn read_meta_sidecar(
+    course_path: &Path,
+    expected_size: u64,
+    expected_mtime: u64,
+) -> Option<CourseSummary> {
     let sidecar_path = meta_sidecar_path(course_path)?;
     let file = File::open(&sidecar_path).ok()?;
     let sidecar: CourseMetaSidecar = serde_json::from_reader(BufReader::new(file)).ok()?;
@@ -395,8 +468,7 @@ fn write_meta_sidecar(course_path: &Path, summary: &CourseSummary) {
     let ok = File::create(&tmp_path)
         .and_then(|f| {
             let mut w = BufWriter::new(f);
-            serde_json::to_writer(&mut w, &sidecar)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            serde_json::to_writer(&mut w, &sidecar).map_err(std::io::Error::other)?;
             w.flush()
         })
         .is_ok();
@@ -418,13 +490,20 @@ fn safe_archive_entry_path(name: &str) -> Result<PathBuf, ApiError> {
     let bytes = portable_name.as_bytes();
     let has_drive_prefix = bytes.get(1).is_some_and(|colon| *colon == b':')
         && bytes.first().is_some_and(u8::is_ascii_alphabetic);
+    let has_dot_segment = portable_name
+        .split('/')
+        .any(|part| part == "." || part == "..");
     let path = Path::new(&portable_name);
     if portable_name.starts_with('/')
         || has_drive_prefix
+        || has_dot_segment
         || path.components().any(|part| {
             matches!(
                 part,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                Component::ParentDir
+                    | Component::RootDir
+                    | Component::Prefix(_)
+                    | Component::CurDir
             )
         })
     {
@@ -434,6 +513,298 @@ fn safe_archive_entry_path(name: &str) -> Result<PathBuf, ApiError> {
         ));
     }
     Ok(path.to_path_buf())
+}
+
+fn validate_tutorpack_archive(
+    path: &Path,
+) -> Result<(TutorPackManifest, HashSet<String>), ApiError> {
+    let file = File::open(path)
+        .map_err(|e| ApiError::new("IO_ERROR", format!("Open tutorpack failed: {e}")))?;
+    let mut archive = ZipArchive::new(BufReader::new(file))
+        .map_err(|e| ApiError::new("INVALID_ARCHIVE", format!("Invalid tutorpack ZIP: {e}")))?;
+    if archive.is_empty() || archive.len() > MAX_TUTORPACK_ENTRIES {
+        return Err(ApiError::new(
+            "SIZE_LIMIT_EXCEEDED",
+            format!("Tutorpack must contain 1..={MAX_TUTORPACK_ENTRIES} entries"),
+        ));
+    }
+
+    let mut names = HashSet::with_capacity(archive.len());
+    let mut declared_total = 0u64;
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).map_err(|e| {
+            ApiError::new(
+                "INVALID_ARCHIVE",
+                format!("Read tutorpack entry failed: {e}"),
+            )
+        })?;
+        let raw_name = entry.name().to_string();
+        let name = safe_archive_entry_path(&raw_name)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !names.insert(name.clone()) {
+            return Err(ApiError::new(
+                "INVALID_ARCHIVE",
+                format!("Duplicate tutorpack entry: {name}"),
+            ));
+        }
+        if let Some(mode) = entry.unix_mode() {
+            let kind = mode & 0o170000;
+            if kind != 0 && kind != 0o100000 && !(entry.is_dir() && kind == 0o040000) {
+                return Err(ApiError::new(
+                    "UNSAFE_PATH",
+                    format!("Tutorpack contains a symlink or special file: {name}"),
+                ));
+            }
+        }
+        declared_total = declared_total.saturating_add(entry.size());
+        if declared_total > MAX_TUTORPACK_UNPACKED_BYTES {
+            return Err(ApiError::new(
+                "SIZE_LIMIT_EXCEEDED",
+                format!("Tutorpack expands beyond {MAX_TUTORPACK_UNPACKED_BYTES} bytes"),
+            ));
+        }
+    }
+    if !names.contains("manifest.json") {
+        return Err(ApiError::new(
+            "INVALID_ARCHIVE",
+            "Tutorpack ZIP is missing manifest.json.",
+        ));
+    }
+
+    let mut manifest_bytes = Vec::new();
+    let mut actual_total = 0u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| {
+            ApiError::new(
+                "INVALID_ARCHIVE",
+                format!("Read tutorpack entry failed: {e}"),
+            )
+        })?;
+        let is_manifest = entry.name() == "manifest.json";
+        if is_manifest && entry.size() > MAX_TUTORPACK_MANIFEST_BYTES {
+            return Err(ApiError::new(
+                "SIZE_LIMIT_EXCEEDED",
+                "Tutorpack manifest exceeds the 4 MB limit.",
+            ));
+        }
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            let n = entry.read(&mut buf).map_err(|e| {
+                ApiError::new(
+                    "INVALID_ARCHIVE",
+                    format!("Verify tutorpack entry failed: {e}"),
+                )
+            })?;
+            if n == 0 {
+                break;
+            }
+            actual_total = actual_total.saturating_add(n as u64);
+            if actual_total > MAX_TUTORPACK_UNPACKED_BYTES {
+                return Err(ApiError::new(
+                    "SIZE_LIMIT_EXCEEDED",
+                    format!("Tutorpack expands beyond {MAX_TUTORPACK_UNPACKED_BYTES} bytes"),
+                ));
+            }
+            if is_manifest {
+                if manifest_bytes.len() as u64 + n as u64 > MAX_TUTORPACK_MANIFEST_BYTES {
+                    return Err(ApiError::new(
+                        "SIZE_LIMIT_EXCEEDED",
+                        "Tutorpack manifest exceeds the 4 MB limit.",
+                    ));
+                }
+                manifest_bytes.extend_from_slice(&buf[..n]);
+            }
+        }
+    }
+    let manifest: TutorPackManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| ApiError::new("INVALID_JSON", format!("Invalid tutorpack manifest: {e}")))?;
+    if manifest.schema_version != 2 {
+        return Err(ApiError::new(
+            "INVALID_JSON",
+            "Only tutorpack schema_version 2 is supported.",
+        ));
+    }
+    if manifest.course_id.trim().is_empty()
+        || manifest.title.trim().is_empty()
+        || manifest.lessons.is_empty()
+    {
+        return Err(ApiError::new(
+            "INVALID_JSON",
+            "Tutorpack manifest requires course_id, title, and at least one lesson.",
+        ));
+    }
+    if !matches!(
+        manifest.default_stage_theme.as_str(),
+        "3b1b_slate" | "academic_white"
+    ) {
+        return Err(ApiError::new(
+            "INVALID_JSON",
+            "default_stage_theme must be 3b1b_slate or academic_white.",
+        ));
+    }
+    for (index, lesson) in manifest.lessons.iter().enumerate() {
+        if lesson.index != index {
+            return Err(ApiError::new(
+                "INVALID_JSON",
+                "Tutorpack lesson indices must be zero-based and match manifest order.",
+            ));
+        }
+        let entry_path = safe_archive_entry_path(&lesson.entry)?;
+        let normalized = entry_path.to_string_lossy().replace('\\', "/");
+        if !normalized.starts_with("lessons/")
+            || !normalized.ends_with(".json")
+            || !names.contains(&normalized)
+        {
+            return Err(ApiError::new(
+                "INVALID_JSON",
+                format!(
+                    "Tutorpack lesson entry is missing or invalid: {}",
+                    lesson.entry
+                ),
+            ));
+        }
+    }
+    Ok((manifest, names))
+}
+
+fn read_tutorpack_manifest(path: &Path) -> Result<TutorPackManifest, ApiError> {
+    let file = File::open(path)
+        .map_err(|e| ApiError::new("IO_ERROR", format!("Open tutorpack failed: {e}")))?;
+    let mut archive = ZipArchive::new(BufReader::new(file))
+        .map_err(|e| ApiError::new("INVALID_ARCHIVE", format!("Invalid tutorpack ZIP: {e}")))?;
+    let entry = archive.by_name("manifest.json").map_err(|e| {
+        ApiError::new(
+            "INVALID_ARCHIVE",
+            format!("Read tutorpack manifest failed: {e}"),
+        )
+    })?;
+    if entry.size() > MAX_TUTORPACK_MANIFEST_BYTES {
+        return Err(ApiError::new(
+            "SIZE_LIMIT_EXCEEDED",
+            "Tutorpack manifest exceeds 4 MB.",
+        ));
+    }
+    let mut bytes = Vec::new();
+    entry
+        .take(MAX_TUTORPACK_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            ApiError::new(
+                "INVALID_ARCHIVE",
+                format!("Read tutorpack manifest failed: {e}"),
+            )
+        })?;
+    if bytes.len() as u64 > MAX_TUTORPACK_MANIFEST_BYTES {
+        return Err(ApiError::new(
+            "SIZE_LIMIT_EXCEEDED",
+            "Tutorpack manifest exceeds 4 MB.",
+        ));
+    }
+    let manifest: TutorPackManifest = serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::new("INVALID_JSON", format!("Invalid tutorpack manifest: {e}")))?;
+    if manifest.schema_version != 2
+        || manifest.course_id.trim().is_empty()
+        || manifest.title.trim().is_empty()
+        || manifest.lessons.is_empty()
+        || !matches!(
+            manifest.default_stage_theme.as_str(),
+            "3b1b_slate" | "academic_white"
+        )
+    {
+        return Err(ApiError::new(
+            "INVALID_JSON",
+            "Tutorpack manifest has invalid schema, identity, theme, or lessons.",
+        ));
+    }
+    for (index, lesson) in manifest.lessons.iter().enumerate() {
+        if lesson.index != index {
+            return Err(ApiError::new(
+                "INVALID_JSON",
+                "Tutorpack lesson indices must be zero-based and match manifest order.",
+            ));
+        }
+        let normalized = safe_archive_entry_path(&lesson.entry)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !normalized.starts_with("lessons/") || !normalized.ends_with(".json") {
+            return Err(ApiError::new(
+                "UNSAFE_PATH",
+                format!("Invalid tutorpack lesson entry: {}", lesson.entry),
+            ));
+        }
+    }
+    Ok(manifest)
+}
+
+fn tutorpack_summary(
+    manifest: &TutorPackManifest,
+    filename: String,
+    size_bytes: u64,
+) -> CourseSummary {
+    CourseSummary {
+        filename,
+        course_id: manifest.course_id.clone(),
+        title: manifest.title.clone(),
+        subtitle: manifest.subtitle.clone(),
+        subject: manifest.subject.clone(),
+        total_hours: manifest.total_hours,
+        session_count: manifest.lessons.len(),
+        size_bytes,
+    }
+}
+
+fn write_tutorpack_atomic(
+    source_path: &Path,
+    courses_dir: &Path,
+    manifest: &TutorPackManifest,
+) -> Result<(String, CourseSummary), ApiError> {
+    fs::create_dir_all(courses_dir)
+        .map_err(|e| ApiError::new("IO_ERROR", format!("Create courses directory failed: {e}")))?;
+    let filename = format!("{}.tutorpack", sanitize_course_id(&manifest.course_id));
+    let final_path = courses_dir.join(&filename);
+    let tmp_path = courses_dir.join(format!(".{filename}.{}.tmp", unique_nonce()));
+    let copy_result = (|| -> Result<(), ApiError> {
+        let mut input = File::open(source_path)
+            .map_err(|e| ApiError::new("IO_ERROR", format!("Open tutorpack source failed: {e}")))?;
+        let output = File::create(&tmp_path).map_err(|e| {
+            ApiError::new(
+                "IO_ERROR",
+                format!("Create tutorpack temp file failed: {e}"),
+            )
+        })?;
+        let mut writer = BufWriter::new(output);
+        std::io::copy(&mut input, &mut writer)
+            .map_err(|e| ApiError::new("IO_ERROR", format!("Copy tutorpack failed: {e}")))?;
+        writer
+            .flush()
+            .map_err(|e| ApiError::new("IO_ERROR", format!("Flush tutorpack failed: {e}")))?;
+        Ok(())
+    })();
+    if let Err(error) = copy_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&tmp_path, &final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ApiError::new(
+            "IO_ERROR",
+            format!("Commit tutorpack file failed: {error}"),
+        ));
+    }
+    let size_bytes = fs::metadata(&final_path)
+        .map_err(|e| ApiError::new("IO_ERROR", format!("Stat tutorpack failed: {e}")))?
+        .len();
+    let summary = tutorpack_summary(manifest, filename.clone(), size_bytes);
+    write_meta_sidecar(&final_path, &summary);
+    Ok((filename, summary))
+}
+
+fn tutorpack_has_manifest(path: &Path) -> bool {
+    File::open(path)
+        .ok()
+        .and_then(|file| ZipArchive::new(BufReader::new(file)).ok())
+        .is_some_and(|mut archive| archive.by_name("manifest.json").is_ok())
 }
 
 fn extract_course_from_zip_reader<R: Read + std::io::Seek>(
@@ -526,6 +897,28 @@ fn import_course_from_path(
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
 
+    if is_zip_magic && tutorpack_has_manifest(source_path) {
+        let tutorpack_cap = cap.min(100 * 1024 * 1024);
+        if meta.len() > tutorpack_cap {
+            return Err(ApiError::new(
+                "SIZE_LIMIT_EXCEEDED",
+                "Tutorpack file exceeds the 100 MB limit.",
+            ));
+        }
+        let (manifest, _) = validate_tutorpack_archive(source_path)?;
+        return write_tutorpack_atomic(source_path, courses_dir, &manifest);
+    }
+    if source_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tutorpack"))
+    {
+        return Err(ApiError::new(
+            "INVALID_ARCHIVE",
+            "The .tutorpack file is not a valid v2 tutorpack ZIP.",
+        ));
+    }
+
     let pack = if is_zip_magic || is_zip_ext {
         let zip_file = File::open(source_path)
             .map_err(|e| ApiError::new("IO_ERROR", format!("Re-open ZIP failed: {e}")))?;
@@ -588,17 +981,18 @@ fn fetch_course_to_disk(
     let tmp_download = courses_dir.join(format!(".download_{}.tmp", unique_nonce()));
 
     let stream_res = (|| -> Result<(), ApiError> {
-        let out_file = File::create(&tmp_download)
-            .map_err(|e| ApiError::new("IO_ERROR", format!("Create download temp file failed: {e}")))?;
+        let out_file = File::create(&tmp_download).map_err(|e| {
+            ApiError::new("IO_ERROR", format!("Create download temp file failed: {e}"))
+        })?;
         let mut writer = BufWriter::new(out_file);
         let mut reader = resp.into_reader();
         let mut buf = [0u8; 16 * 1024];
         let mut total_written: u64 = 0;
 
         loop {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| ApiError::new("NETWORK_ERROR", format!("Read response chunk failed: {e}")))?;
+            let n = reader.read(&mut buf).map_err(|e| {
+                ApiError::new("NETWORK_ERROR", format!("Read response chunk failed: {e}"))
+            })?;
             if n == 0 {
                 break;
             }
@@ -609,13 +1003,13 @@ fn fetch_course_to_disk(
                     format!("Downloaded course exceeds {cap} byte limit"),
                 ));
             }
-            writer
-                .write_all(&buf[..n])
-                .map_err(|e| ApiError::new("IO_ERROR", format!("Write download chunk failed: {e}")))?;
+            writer.write_all(&buf[..n]).map_err(|e| {
+                ApiError::new("IO_ERROR", format!("Write download chunk failed: {e}"))
+            })?;
         }
-        writer
-            .flush()
-            .map_err(|e| ApiError::new("IO_ERROR", format!("Flush download temp file failed: {e}")))?;
+        writer.flush().map_err(|e| {
+            ApiError::new("IO_ERROR", format!("Flush download temp file failed: {e}"))
+        })?;
         Ok(())
     })();
 
@@ -637,6 +1031,17 @@ fn summarize_course_file(path: &Path) -> Option<CourseSummary> {
 
     if let Some(cached) = read_meta_sidecar(path, size_bytes, mtime_secs) {
         return Some(cached);
+    }
+
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tutorpack"))
+    {
+        let manifest = read_tutorpack_manifest(path).ok()?;
+        let summary = tutorpack_summary(&manifest, filename, size_bytes);
+        write_meta_sidecar(path, &summary);
+        return Some(summary);
     }
 
     let file = File::open(path).ok()?;
@@ -697,9 +1102,9 @@ fn list_course_catalog(courses_dir: &Path) -> Result<Vec<CourseSummary>, ApiErro
         .filter_map(|e| e.ok().map(|entry| entry.path()))
         .filter(|p| {
             p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| !n.starts_with('.') && n.ends_with(".json"))
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    !n.starts_with('.') && (n.ends_with(".json") || n.ends_with(".tutorpack"))
+                })
         })
         .collect();
     entries.sort();
@@ -714,6 +1119,44 @@ fn list_course_catalog(courses_dir: &Path) -> Result<Vec<CourseSummary>, ApiErro
 }
 
 fn load_course_manifest(course_path: &Path) -> Result<serde_json::Value, ApiError> {
+    if course_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tutorpack"))
+    {
+        let manifest = read_tutorpack_manifest(course_path)?;
+        let sessions: Vec<TutorPackLessonMeta<'_>> = manifest
+            .lessons
+            .iter()
+            .map(|lesson| TutorPackLessonMeta {
+                index: lesson.index,
+                id: &lesson.id,
+                hour: lesson.hour,
+                hour_title: &lesson.hour_title,
+                title: &lesson.title,
+                section: &lesson.section,
+                pages: &lesson.pages,
+                duration: &lesson.duration,
+                entry: &lesson.entry,
+                scene_count: lesson.scene_count,
+                quiz_count: lesson.quiz_count,
+            })
+            .collect();
+        return Ok(serde_json::json!({
+            "course_id": manifest.course_id,
+            "schema_version": manifest.schema_version,
+            "title": manifest.title,
+            "subtitle": manifest.subtitle,
+            "author": manifest.author,
+            "subject": manifest.subject,
+            "total_hours": manifest.total_hours,
+            "default_stage_theme": manifest.default_stage_theme,
+            "preferred_voice": manifest.preferred_voice,
+            "lessons": sessions,
+            "sessions": sessions
+        }));
+    }
+
     let file = File::open(course_path)
         .map_err(|e| ApiError::new("IO_ERROR", format!("Open course file failed: {e}")))?;
     let reader = BufReader::new(file);
@@ -732,10 +1175,13 @@ fn load_course_manifest(course_path: &Path) -> Result<serde_json::Value, ApiErro
                 mf.sessions,
             ),
             _ => {
-                let fallback = File::open(course_path)
-                    .map_err(|e| ApiError::new("IO_ERROR", format!("Re-open course failed: {e}")))?;
-                let sessions: Vec<SessionMetaRaw> = serde_json::from_reader(BufReader::new(fallback))
-                    .map_err(|e| ApiError::new("INVALID_JSON", format!("Parse manifest failed: {e}")))?;
+                let fallback = File::open(course_path).map_err(|e| {
+                    ApiError::new("IO_ERROR", format!("Re-open course failed: {e}"))
+                })?;
+                let sessions: Vec<SessionMetaRaw> =
+                    serde_json::from_reader(BufReader::new(fallback)).map_err(|e| {
+                        ApiError::new("INVALID_JSON", format!("Parse manifest failed: {e}"))
+                    })?;
                 if sessions.is_empty() {
                     return Err(ApiError::new("INVALID_JSON", "Course contains 0 sessions."));
                 }
@@ -930,7 +1376,78 @@ impl<'de> DeserializeSeed<'de> for CourseSessionSeed {
     }
 }
 
-fn load_session_payload(course_path: &Path, session_index: usize) -> Result<serde_json::Value, ApiError> {
+fn load_session_payload(
+    course_path: &Path,
+    session_index: usize,
+) -> Result<serde_json::Value, ApiError> {
+    if course_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tutorpack"))
+    {
+        let manifest = read_tutorpack_manifest(course_path)?;
+        let file = File::open(course_path)
+            .map_err(|e| ApiError::new("IO_ERROR", format!("Open tutorpack failed: {e}")))?;
+        let mut archive = ZipArchive::new(BufReader::new(file))
+            .map_err(|e| ApiError::new("INVALID_ARCHIVE", format!("Invalid tutorpack ZIP: {e}")))?;
+        let lesson = manifest.lessons.get(session_index).ok_or_else(|| {
+            ApiError::new(
+                "JNI_INVALID_ARG",
+                format!(
+                    "Session index {} out of range (total {})",
+                    session_index,
+                    manifest.lessons.len()
+                ),
+            )
+        })?;
+        let _ = safe_archive_entry_path(&lesson.entry)?;
+        if !lesson.entry.starts_with("lessons/") || !lesson.entry.ends_with(".json") {
+            return Err(ApiError::new("UNSAFE_PATH", "Invalid lesson entry path."));
+        }
+        let entry = archive.by_name(&lesson.entry).map_err(|e| {
+            ApiError::new("INVALID_ARCHIVE", format!("Open lesson entry failed: {e}"))
+        })?;
+        if entry.is_dir()
+            || entry
+                .unix_mode()
+                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err(ApiError::new(
+                "UNSAFE_PATH",
+                "Tutorpack lesson entry cannot be a directory or symlink.",
+            ));
+        }
+        if entry.size() > MAX_TUTORPACK_UNPACKED_BYTES {
+            return Err(ApiError::new(
+                "SIZE_LIMIT_EXCEEDED",
+                "Lesson payload exceeds 200 MB.",
+            ));
+        }
+        let mut payload = Vec::with_capacity(entry.size().min(16 * 1024 * 1024) as usize);
+        entry
+            .take(MAX_TUTORPACK_UNPACKED_BYTES + 1)
+            .read_to_end(&mut payload)
+            .map_err(|e| {
+                ApiError::new(
+                    "INVALID_ARCHIVE",
+                    format!("Read lesson payload failed: {e}"),
+                )
+            })?;
+        if payload.len() as u64 > MAX_TUTORPACK_UNPACKED_BYTES {
+            return Err(ApiError::new(
+                "SIZE_LIMIT_EXCEEDED",
+                "Lesson payload exceeds 200 MB.",
+            ));
+        }
+        let session: serde_json::Value = serde_json::from_slice(&payload)
+            .map_err(|e| ApiError::new("INVALID_JSON", format!("Invalid lesson JSON: {e}")))?;
+        return Ok(serde_json::json!({
+            "session_index": session_index,
+            "total_sessions": manifest.lessons.len(),
+            "session": session
+        }));
+    }
+
     let file = File::open(course_path)
         .map_err(|e| ApiError::new("IO_ERROR", format!("Open course file failed: {e}")))?;
     let reader = BufReader::new(file);
@@ -956,6 +1473,62 @@ fn load_session_payload(course_path: &Path, session_index: usize) -> Result<serd
         "total_sessions": extracted.total_sessions,
         "session": session
     }))
+}
+
+fn read_pack_asset(course_path: &Path, asset_rel_path: &str) -> Result<Vec<u8>, ApiError> {
+    let rel = safe_archive_entry_path(asset_rel_path)?;
+    let normalized = rel.to_string_lossy().replace('\\', "/");
+    if !normalized.starts_with("assets/") {
+        return Err(ApiError::new(
+            "UNSAFE_PATH",
+            "Tutorpack asset path must be inside assets/.",
+        ));
+    }
+    let file = File::open(course_path)
+        .map_err(|e| ApiError::new("IO_ERROR", format!("Open tutorpack failed: {e}")))?;
+    let mut archive = ZipArchive::new(BufReader::new(file))
+        .map_err(|e| ApiError::new("INVALID_ARCHIVE", format!("Invalid tutorpack ZIP: {e}")))?;
+    let entry = archive
+        .by_name(&normalized)
+        .map_err(|e| ApiError::new("NOT_FOUND", format!("Tutorpack asset not found: {e}")))?;
+    if entry.is_dir() {
+        return Err(ApiError::new(
+            "NOT_FOUND",
+            "Tutorpack asset is a directory.",
+        ));
+    }
+    if entry
+        .unix_mode()
+        .is_some_and(|mode| mode & 0o170000 == 0o120000)
+    {
+        return Err(ApiError::new(
+            "UNSAFE_PATH",
+            "Tutorpack asset cannot be a symlink.",
+        ));
+    }
+    if entry.size() > MAX_TUTORPACK_UNPACKED_BYTES {
+        return Err(ApiError::new(
+            "SIZE_LIMIT_EXCEEDED",
+            "Tutorpack asset exceeds 200 MB.",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(entry.size().min(16 * 1024 * 1024) as usize);
+    entry
+        .take(MAX_TUTORPACK_UNPACKED_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            ApiError::new(
+                "INVALID_ARCHIVE",
+                format!("Read tutorpack asset failed: {e}"),
+            )
+        })?;
+    if bytes.len() as u64 > MAX_TUTORPACK_UNPACKED_BYTES {
+        return Err(ApiError::new(
+            "SIZE_LIMIT_EXCEEDED",
+            "Tutorpack asset exceeds 200 MB.",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn is_word_char(ch: char) -> bool {
@@ -1238,8 +1811,8 @@ pub fn normalize_for_piper_with_subject(raw: &str, subject: &str) -> String {
 fn is_abbreviation_ending(segment: &str) -> bool {
     let lower = segment.trim_end().to_ascii_lowercase();
     const ABBREVS: &[&str] = &[
-        "e.g.", "i.e.", "etc.", "vs.", "dr.", "mr.", "mrs.", "ms.", "prof.", "fig.", "eq.",
-        "no.", "ch.", "sec.", "p.", "pp.", "approx.", "min.", "max.", "vol.", "ref.", "st.",
+        "e.g.", "i.e.", "etc.", "vs.", "dr.", "mr.", "mrs.", "ms.", "prof.", "fig.", "eq.", "no.",
+        "ch.", "sec.", "p.", "pp.", "approx.", "min.", "max.", "vol.", "ref.", "st.",
     ];
     for abbr in ABBREVS {
         if lower.ends_with(abbr) {
@@ -1263,7 +1836,55 @@ fn estimate_sentence_ms(sentence: &str) -> u64 {
 }
 
 fn build_speech_plan(raw_text: &str, subject: &str) -> serde_json::Value {
-    let normalized = normalize_for_piper_with_subject(raw_text, subject);
+    #[derive(Clone, Copy)]
+    enum Marker {
+        Slow,
+        Emphasis,
+        Pause(u64),
+    }
+    let mut clean_text = String::with_capacity(raw_text.len());
+    let mut markers: Vec<(usize, Marker, bool)> = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < raw_text.len() {
+        if raw_text.as_bytes()[cursor] == b'[' {
+            if let Some(relative_end) = raw_text[cursor..].find(']') {
+                let end = cursor + relative_end;
+                let token = &raw_text[cursor + 1..end];
+                let marker = match token {
+                    "slow" => Some(Marker::Slow),
+                    "emphasis" => Some(Marker::Emphasis),
+                    _ => token
+                        .strip_prefix("pause=")
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .filter(|value| *value <= 10_000)
+                        .map(Marker::Pause),
+                };
+                if let Some(marker) = marker {
+                    let is_leading = clean_text
+                        .chars()
+                        .next_back()
+                        .is_none_or(char::is_whitespace);
+                    markers.push((clean_text.len(), marker, is_leading));
+                    cursor = end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = raw_text[cursor..]
+            .chars()
+            .next()
+            .expect("cursor is a char boundary");
+        clean_text.push(ch);
+        cursor += ch.len_utf8();
+    }
+    let normalized = normalize_for_piper_with_subject(&clean_text, subject);
+    let normalized_markers: Vec<(usize, Marker, bool)> = markers
+        .into_iter()
+        .map(|(byte_offset, marker, is_leading)| {
+            let prefix = normalize_for_piper_with_subject(&clean_text[..byte_offset], subject);
+            (prefix.chars().count(), marker, is_leading)
+        })
+        .collect();
     let chars: Vec<(usize, char)> = normalized.char_indices().collect();
     let mut raw_spans: Vec<(usize, usize)> = Vec::new();
     let mut span_start_idx = 0usize;
@@ -1272,7 +1893,10 @@ fn build_speech_plan(raw_text: &str, subject: &str) -> serde_json::Value {
     while i < chars.len() {
         let (byte_pos, c) = chars[i];
         let next_char = chars.get(i + 1).map(|&(_, nc)| nc);
-        let prev_char = i.checked_sub(1).and_then(|pi| chars.get(pi)).map(|&(_, pc)| pc);
+        let prev_char = i
+            .checked_sub(1)
+            .and_then(|pi| chars.get(pi))
+            .map(|&(_, pc)| pc);
 
         let is_sentence_end = matches!(c, '.' | '!' | '?');
         let is_decimal = c == '.'
@@ -1291,9 +1915,9 @@ fn build_speech_plan(raw_text: &str, subject: &str) -> serde_json::Value {
             && current_chars >= 10
             && !is_abbreviation_ending(current_slice);
 
-        let should_split_clause = current_chars >= 180
-            && (matches!(c, ';' | ':' | ',') || c.is_whitespace())
-            && next_is_boundary;
+        let should_split_clause = next_is_boundary
+            && ((matches!(c, ';' | ':' | ',') && current_chars >= 10)
+                || (current_chars >= 180 && c.is_whitespace()));
 
         if should_split_punct || should_split_clause {
             raw_spans.push((span_start_byte, span_end_byte));
@@ -1323,12 +1947,50 @@ fn build_speech_plan(raw_text: &str, subject: &str) -> serde_json::Value {
         let trimmed_end_b = trimmed_start_b + trimmed.len();
         let char_start = normalized[..trimmed_start_b].chars().count();
         let char_end = normalized[..trimmed_end_b].chars().count();
+        let ending = trimmed.chars().next_back();
+        let mut pause_after_ms = match ending {
+            Some(',') => 140,
+            Some(';' | ':') => 220,
+            Some('.') => 320,
+            Some('?' | '!') => 380,
+            _ => 0,
+        };
+        let mut rate_mul = if is_formula_clause(trimmed) {
+            0.92
+        } else {
+            1.0
+        };
+        let mut explicit_pause = None;
+        let mut has_emphasis = false;
+        for (marker_position, marker, is_leading) in &normalized_markers {
+            let is_in_sentence = *marker_position >= char_start && *marker_position <= char_end;
+            let applies_to_following = *is_leading
+                && *marker_position <= char_start
+                && char_start.saturating_sub(*marker_position) <= 2;
+            let is_attached_to_previous =
+                *is_leading && *marker_position == char_end && char_start < *marker_position;
+            if (!is_in_sentence && !applies_to_following) || is_attached_to_previous {
+                continue;
+            }
+            match marker {
+                Marker::Slow => rate_mul = 0.92,
+                Marker::Emphasis => has_emphasis = true,
+                Marker::Pause(duration) => explicit_pause = Some(*duration),
+            }
+        }
+        if let Some(duration) = explicit_pause {
+            pause_after_ms = duration;
+        } else if has_emphasis {
+            pause_after_ms = pause_after_ms.max(480);
+        }
         sentences.push(SpeechSentence {
             index: sentences.len(),
             text: trimmed.to_string(),
             char_start,
             char_end,
             est_ms: estimate_sentence_ms(trimmed),
+            pause_after_ms,
+            rate_mul,
         });
     }
 
@@ -1340,12 +2002,27 @@ fn build_speech_plan(raw_text: &str, subject: &str) -> serde_json::Value {
             char_start: 0,
             char_end: char_len,
             est_ms: estimate_sentence_ms(&normalized),
+            pause_after_ms: 0,
+            rate_mul: if is_formula_clause(&normalized) {
+                0.92
+            } else {
+                1.0
+            },
         });
     }
 
     serde_json::json!({
         "normalized_text": normalized,
         "sentences": sentences
+    })
+}
+
+fn is_formula_clause(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(
+            ch,
+            '=' | '+' | '−' | '×' | '÷' | '∫' | '√' | '≤' | '≥' | '→'
+        )
     })
 }
 
@@ -1396,9 +2073,9 @@ fn extract_piper_tar_bz2(
         let mut entry_count = 0usize;
         let mut total_bytes = 0u64;
 
-        let entries = archive
-            .entries()
-            .map_err(|e| ApiError::new("INVALID_ARCHIVE", format!("Read tar entries failed: {e}")))?;
+        let entries = archive.entries().map_err(|e| {
+            ApiError::new("INVALID_ARCHIVE", format!("Read tar entries failed: {e}"))
+        })?;
 
         for entry_res in entries {
             entry_count += 1;
@@ -1408,9 +2085,8 @@ fn extract_piper_tar_bz2(
                     format!("Archive exceeds {MAX_TAR_ENTRIES} entries"),
                 ));
             }
-            let mut entry = entry_res.map_err(|e| {
-                ApiError::new("INVALID_ARCHIVE", format!("Invalid tar entry: {e}"))
-            })?;
+            let mut entry = entry_res
+                .map_err(|e| ApiError::new("INVALID_ARCHIVE", format!("Invalid tar entry: {e}")))?;
             let entry_type = entry.header().entry_type();
             if !matches!(entry_type, EntryType::Regular | EntryType::Directory) {
                 return Err(ApiError::new(
@@ -1970,6 +2646,27 @@ pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeLoadSessionPaylo
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeReadPackAsset(
+    mut env: JNIEnv,
+    _cls: JClass,
+    course_path: JString,
+    asset_rel_path: JString,
+) -> jbyteArray {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let path = get_str(&mut env, &course_path)?;
+        let asset = get_str(&mut env, &asset_rel_path)?;
+        read_pack_asset(Path::new(&path), &asset)
+    }));
+    match result {
+        Ok(Ok(bytes)) => env
+            .byte_array_from_slice(&bytes)
+            .map(|array| array.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Ok(Err(_)) | Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeExtractPiperTarBz2(
     mut env: JNIEnv,
     _cls: JClass,
@@ -2067,8 +2764,39 @@ pub extern "system" fn Java_com_tutor_coursera_RustBridge_nativeAsrRelease(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_speech_plan, normalize_for_piper_with_subject, safe_archive_entry_path,
+        build_speech_plan, load_course_manifest, load_session_payload,
+        normalize_for_piper_with_subject, read_pack_asset, safe_archive_entry_path,
+        validate_tutorpack_archive,
     };
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::path::PathBuf;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("coursera_core_{name}_{}", super::unique_nonce()));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn create_test_tutorpack(path: &std::path::Path, lesson_entry: &str) {
+        let file = File::create(path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(
+            br#"{"schema_version":2,"course_id":"test_pack","title":"Test Pack","subject":"math","default_stage_theme":"3b1b_slate","lessons":[{"index":0,"id":"L01","hour":1,"hourTitle":"Hour 1","title":"Lesson One","section":"A","pages":"1-2","duration":"5m","entry":"lessons/L01.json","sceneCount":1,"quizCount":0}]}"#,
+        )
+        .unwrap();
+        zip.start_file(lesson_entry, options).unwrap();
+        zip.write_all(br#"{"formula":"x = 1","scenes":[{"timeline":[]}]}"#)
+            .unwrap();
+        zip.start_file("assets/diagram.svg", options).unwrap();
+        zip.write_all(b"<svg/>").unwrap();
+        zip.finish().unwrap();
+    }
 
     #[test]
     fn normalizes_physics_chemistry_and_math() {
@@ -2105,5 +2833,88 @@ mod tests {
         assert!(safe_archive_entry_path("../escape.json").is_err());
         assert!(safe_archive_entry_path("/abs/escape.json").is_err());
         assert!(safe_archive_entry_path(r"C:\escape.json").is_err());
+    }
+
+    #[test]
+    fn reads_tutorpack_manifest_lesson_and_asset_on_demand() {
+        let root = temp_dir("vfs");
+        let source = root.join("source.tutorpack");
+        let courses = root.join("courses");
+        create_test_tutorpack(&source, "lessons/L01.json");
+        let (manifest, names) = validate_tutorpack_archive(&source).unwrap();
+        assert_eq!(manifest.schema_version, 2);
+        assert!(names.contains("assets/diagram.svg"));
+
+        let (filename, _) = super::write_tutorpack_atomic(&source, &courses, &manifest).unwrap();
+        let pack_path = courses.join(filename);
+        let loaded_manifest = load_course_manifest(&pack_path).unwrap();
+        assert_eq!(loaded_manifest["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(loaded_manifest["default_stage_theme"], "3b1b_slate");
+        let loaded_lesson = load_session_payload(&pack_path, 0).unwrap();
+        assert_eq!(loaded_lesson["session"]["formula"], "x = 1");
+        assert_eq!(
+            read_pack_asset(&pack_path, "assets/diagram.svg").unwrap(),
+            b"<svg/>"
+        );
+        assert!(read_pack_asset(&pack_path, "../manifest.json").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imports_v2_pack_and_keeps_legacy_zip_import_working() {
+        let root = temp_dir("imports");
+        let courses = root.join("courses");
+        let tutorpack = root.join("source.tutorpack");
+        create_test_tutorpack(&tutorpack, "lessons/L01.json");
+        let (pack_name, pack_summary) =
+            super::import_course_from_path(&tutorpack, &courses, super::DEFAULT_COURSE_MAX_BYTES)
+                .unwrap();
+        assert_eq!(pack_name, "test_pack.tutorpack");
+        assert_eq!(pack_summary.session_count, 1);
+        assert!(super::meta_sidecar_path(&courses.join(&pack_name))
+            .unwrap()
+            .is_file());
+
+        let legacy_zip = root.join("legacy.zip");
+        let mut zip = ZipWriter::new(File::create(&legacy_zip).unwrap());
+        zip.start_file("legacy.course.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(
+            br#"{"course_id":"legacy","title":"Legacy Course","sessions":[{"id":"S01","title":"Old Lesson","scenes":[]}]}"#,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        let (legacy_name, _) =
+            super::import_course_from_path(&legacy_zip, &courses, super::DEFAULT_COURSE_MAX_BYTES)
+                .unwrap();
+        assert_eq!(legacy_name, "legacy.course.json");
+        let legacy_manifest = load_course_manifest(&courses.join(legacy_name)).unwrap();
+        assert_eq!(legacy_manifest["schema_version"], 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_tutorpack_with_traversal_entry() {
+        let root = temp_dir("traversal");
+        let source = root.join("unsafe.tutorpack");
+        create_test_tutorpack(&source, "lessons/../escape.json");
+        assert!(validate_tutorpack_archive(&source).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn plans_punctuation_and_inline_prosody() {
+        let plan = build_speech_plan(
+            "[slow]First clause, then a careful explanation.[pause=450] [emphasis]Do not skip this!",
+            "math",
+        );
+        let normalized = plan["normalized_text"].as_str().unwrap();
+        assert!(!normalized.contains("[slow]"));
+        assert!(!normalized.contains("[emphasis]"));
+        let sentences = plan["sentences"].as_array().unwrap();
+        assert_eq!(sentences[0]["pause_after_ms"], 140);
+        assert!((sentences[0]["rate_mul"].as_f64().unwrap() - 0.92).abs() < 0.0001);
+        assert_eq!(sentences[1]["pause_after_ms"], 450);
+        assert_eq!(sentences[2]["pause_after_ms"], 480);
     }
 }
