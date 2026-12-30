@@ -2,7 +2,7 @@
 
 An offline-ready Android learning app with synchronized Piper narration, animated lesson visuals, course-pack imports, quizzes, revision tools, and progress backup.
 
-**Current app version:** `3.1.0`
+**Current app version:** `3.1.1`
 **Latest release:** [GitHub Releases](https://github.com/Aniruddha2010d/coursera_tutor_android_piper/releases/latest)
 
 ## Features
