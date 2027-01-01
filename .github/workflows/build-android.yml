@@ -97,6 +97,7 @@ jobs:
             chmod +x android/gradlew
             rm -rf /tmp/gw
           fi
+
       - name: Flutter Pub Get & Analyze
         run: |
           flutter pub get
