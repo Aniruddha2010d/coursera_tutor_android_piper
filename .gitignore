@@ -1,0 +1,43 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+pubspec.lock
+
+# Android & Gradle
+android/.gradle/
+android/local.properties
+android/app/libs/*.aar
+android/app/libs/*.jar
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Rust
+rust_core/target/
+
+# Shredded Kokoro binary weights (generated automatically in CI / local build)
+.kokoro_cache/
+dist_apks/
+dist_linux/
+android/app/src/main/assets/tts/kokoro_shredded/*.onnx
+android/app/src/main/assets/tts/kokoro_shredded/*.bin
+android/app/src/main/assets/tts/kokoro_shredded/tokens.txt
+android/app/src/main/assets/tts/kokoro_shredded/tutor_voice.json
+android/app/src/main/assets/tts/kokoro_shredded/espeak-ng-data/
+
+# Python / OS
+__pycache__/
+*.pyc
+.DS_Store
+
+AppDir/
+dist_stage/
+dist_flatpak_stage/
+fp_build/
+fp_repo/
+result

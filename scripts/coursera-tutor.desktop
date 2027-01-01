@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Coursera Tutor
+Comment=100% Offline Rust + Flutter Study Studio
+Exec=coursera_tutor
+Terminal=false
+Categories=Education;Science;Development;
+MimeType=application/zip;text/markdown;

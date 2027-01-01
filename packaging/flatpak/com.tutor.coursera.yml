@@ -1,0 +1,31 @@
+app-id: com.tutor.coursera
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: coursera-tutor
+
+finish-args:
+  # STRICTLY OFFLINE: --share=network is intentionally OMITTED!
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=home:ro
+  - --talk-name=org.freedesktop.portal.FileChooser
+
+modules:
+  - name: coursera-tutor
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/opt/coursera-tutor /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps /app/share/metainfo
+      - cp -r bundle/* /app/opt/coursera-tutor/
+      - chmod +x /app/opt/coursera-tutor/coursera_tutor
+      - printf '#!/bin/sh\nexport LD_LIBRARY_PATH="/app/opt/coursera-tutor/lib:${LD_LIBRARY_PATH}"\nexec /app/opt/coursera-tutor/coursera_tutor "$@"\n' > /app/bin/coursera-tutor
+      - chmod +x /app/bin/coursera-tutor
+      - install -Dm644 com.tutor.coursera.desktop /app/share/applications/com.tutor.coursera.desktop
+      - install -Dm644 com.tutor.coursera.svg /app/share/icons/hicolor/scalable/apps/com.tutor.coursera.svg
+      - install -Dm644 com.tutor.coursera.metainfo.xml /app/share/metainfo/com.tutor.coursera.metainfo.xml
+    sources:
+      - type: dir
+        path: ../../dist_flatpak_stage

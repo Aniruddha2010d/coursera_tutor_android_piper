@@ -1,0 +1,26 @@
+# Maintainer: Coursera Tutor Contributors
+pkgname=coursera-tutor-bin
+pkgver=8.0.0
+pkgrel=1
+pkgdesc="100% Offline Rust + Flutter Study Studio (Artefact Desk + YouTube Player)"
+arch=('x86_64')
+url="https://github.com/coursera-tutor/coursera-tutor"
+license=('MIT')
+depends=('gtk3' 'libepoxy')
+optdepends=('espeak-ng: offline fallback TTS' 'zenity: native file picker')
+source=("coursera-tutor-v${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  install -dm755 "$pkgdir/opt/coursera-tutor" "$pkgdir/usr/bin"
+  cp -r "$srcdir/coursera-tutor-linux/"* "$pkgdir/opt/coursera-tutor/"
+  chmod +x "$pkgdir/opt/coursera-tutor/coursera_tutor"
+  cat << 'EOF' > "$pkgdir/usr/bin/coursera-tutor"
+#!/bin/sh
+export LD_LIBRARY_PATH="/opt/coursera-tutor/lib:${LD_LIBRARY_PATH}"
+exec /opt/coursera-tutor/coursera_tutor "$@"
+EOF
+  chmod +x "$pkgdir/usr/bin/coursera-tutor"
+  install -Dm644 "$srcdir/coursera-tutor-linux/com.tutor.coursera.desktop" "$pkgdir/usr/share/applications/com.tutor.coursera.desktop"
+  install -Dm644 "$srcdir/coursera-tutor-linux/com.tutor.coursera.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.tutor.coursera.svg"
+}

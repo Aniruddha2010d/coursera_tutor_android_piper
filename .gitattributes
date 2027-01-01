@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.apk binary
+*.aar binary
+*.so binary
+*.onnx binary
+*.bin binary
+*.zip binary
+*.png binary

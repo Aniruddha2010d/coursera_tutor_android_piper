@@ -1,0 +1,107 @@
+---
+course_id: dsa_memory_tmd_demo
+title: "DSA & Systems Intuition (TMD v4 Demo)"
+subtitle: "AI-Native Zero-Coordinate Streaming Markdown Course"
+author: "Offline Tutor Studio"
+subject: "cs"
+total_hours: 1.5
+theme: "3b1b_slate"
+voice: "kokoro"
+sid: 0
+speed: 1.0
+---
+
+# Hour 1: Memory Layout & Complexity Intuition
+
+## L01: RAM Model, C Stack/Heap vs Python PyObject
+@duration 18 min
+@formula C: sizeof(int[n]) = 4n B  |  Python list = 56 + 8n + 28n B  |  Cache Line = 64 B
+@trap Returning a pointer to a local stack array in C triggers Undefined Behavior (dangling pointer).
+@note Contiguous 4-byte integers pack 16 per 64-byte CPU cache line in C.
+@note Python lists store 8-byte pointers to 28-byte heap-allocated PyLong objects.
+@lab_title Memory Overhead Simulator (C vs Python)
+@lab key=k label="PyObject bytes (B)" min=16 max=64 step=4 default=36 unit="B"
+@lab key=c_sz label="C element size (B)" min=1 max=16 step=1 default=4 unit="B"
+
+### Scene 1: How the CPU Sees Stack vs Heap | Visual
+- C arrays live contiguously inside 64-byte cache lines
+- Python lists jump across the heap via PyObject* pointers
+
+```@memory
+C STACK (Fast): int n = 4 | int* arr -> 0x4000 | LIFO auto-freed
+C HEAP (64B Line): [10][20][30][40] | 4 bytes each | 16 ints / cache line
+PYTHON HEAP: list[ptr0, ptr1, ptr2] | ptr0 -> PyLong(28B) | Pointer chasing
+```
+
+Before writing a single algorithm, picture how the CPU actually touches memory. [pause=350] In C, an integer array is a raw contiguous strip of 4-byte slots sitting directly inside 64-byte cache lines.
+
+In Python, a list does not hold integers directly. [pause=320] It holds an array of 8-byte pointers, and each pointer jumps across the heap to a 28-byte PyLong object carrying a reference count and type header.
+
+### Scene 2: Live Memory Overhead Lab | Lab
+```@plot
+x: 0..10
+y: 0..650
+eq: Mem(n) = k·n  vs  c_sz·n
+curve: k * x | #FF6B6B | Python PyObject Heap
+curve: c_sz * x | #58C4DD | C Contiguous Array | area
+```
+
+Open the Lab tab and drag the sliders to compare Python heap overhead against C contiguous memory in real time. [pause=300] Tap anywhere inside the plot to inspect exact byte counts at any input size.
+
+### Scene 3: Binary Search & Sliding Window Pointers | Array
+```@array
+values: 4, 8, 15, 16, 23, 42, 55, 72
+pointers: L=1, mid=3, R=5
+highlight: 1..5
+caption: Contiguous array indexing runs in O(1) with hardware prefetcher acceleration
+```
+
+Because every C array element sits at base plus index times four bytes, jumping straight to the midpoint takes a single arithmetic instruction and zero pointer indirection.
+
+### Scene 4: Binary Heap & Side-by-Side Comparison | Compare
+```@compare
+LEFT: C (C11) Systems
+- Contiguous 4B slots, deterministic lifetime
+- Zero GC pauses; explicit malloc/free control
+- Ideal for tight inner loops and SIMD
+RIGHT: Python 3 Productivity
+- Dynamic PyObject* references with refcounting
+- Rich stdlib (bisect, heapq, collections)
+- Drop into C/Rust extensions for hot kernels
+```
+
+```@quiz
+Q: Why does summing 10 million integers in C typically run ~25x faster than a pure Python loop?
+- Because Python cannot run on 64-bit CPUs
+* Contiguous cache-line locality and zero per-integer PyObject boxing or dynamic dispatch
+- Because C automatically parallelizes every for-loop across GPU cores
+EXP: C packs 16 4-byte integers per 64-byte cache line and executes raw integer ADD instructions, while Python chases PyObject pointers and checks types on every iteration.
+```
+
+## L02: Binary Heaps & Priority Queue Trees
+@duration 15 min
+@formula Parent(i) = (i - 1) / 2  |  Left(i) = 2i + 1  |  Push/Pop = O(log n)
+@trap Forgetting that Python's heapq is a min-heap by default (negate keys for max-heap).
+@note Complete binary trees map cleanly onto a flat contiguous array with zero node pointers.
+
+### Scene 1: Implicit Heap Tree Layout | Tree
+```@tree
+nodes: 10, 20, 15, 40, 50, 30, 25
+highlight: 10, 15, 25
+caption: Min-Heap invariant: every parent <= both children
+```
+
+A binary heap looks like a tree conceptually, yet lives inside a flat array in memory. [pause=320] Moving from parent to child is just bit-shifting the index, giving you tree speed with array cache locality!
+
+### Scene 2: Sift-Up Pipeline | Flow
+```@flow
+Append at End -> Compare Parent -> Swap if Smaller -> Restore Heap Invariant
+```
+
+```@quiz
+Q: What is the time complexity of building a binary heap from an unsorted array of n elements using Floyd's bottom-up heapify?
+- O(n log n)
+* O(n)
+- O(log n)
+EXP: Most nodes are near the bottom of the tree and sift down only 0–2 levels, summing to a tight O(n) bound.
+```

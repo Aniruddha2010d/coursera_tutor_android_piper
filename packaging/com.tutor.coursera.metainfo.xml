@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.tutor.coursera</id>
+  <name>Coursera Tutor</name>
+  <summary>100% offline neural-voice interactive course studio</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Coursera Tutor is a strictly offline study player powered by a native Rust core and Flutter GPU renderer, supporting streaming .tmd courses, .tutorpack.zip archives, interactive math labs, SM-2+ spaced repetition, and offline voice narration.</p>
+  </description>
+  <launchable type="desktop-id">com.tutor.coursera.desktop</launchable>
+  <releases>
+    <release version="8.0.0" date="2027-01-01"/>
+  </releases>
+</component>

@@ -1,0 +1,41 @@
+name: coursera-tutor
+arch: amd64
+platform: linux
+version: 8.0.0
+section: education
+priority: optional
+maintainer: "Coursera Tutor Contributors"
+description: "100% Offline Rust + Flutter Course Studio (Artefact Desk + YouTube Player)"
+license: MIT
+homepage: "https://github.com/coursera-tutor/coursera-tutor"
+
+contents:
+  - src: dist_stage/opt/coursera-tutor/
+    dst: /opt/coursera-tutor
+  - src: dist_stage/usr/bin/coursera-tutor
+    dst: /usr/bin/coursera-tutor
+    file_info:
+      mode: 0755
+  - src: packaging/com.tutor.coursera.desktop
+    dst: /usr/share/applications/com.tutor.coursera.desktop
+    file_info:
+      mode: 0644
+  - src: packaging/com.tutor.coursera.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/com.tutor.coursera.svg
+    file_info:
+      mode: 0644
+  - src: packaging/com.tutor.coursera.metainfo.xml
+    dst: /usr/share/metainfo/com.tutor.coursera.metainfo.xml
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    depends: [libgtk-3-0, libepoxy0]
+    recommends: [espeak-ng, zenity]
+  rpm:
+    depends: [gtk3, libepoxy]
+    recommends: [espeak-ng, zenity]
+  archlinux:
+    depends: [gtk3, libepoxy]
+    recommends: [espeak-ng, zenity]
