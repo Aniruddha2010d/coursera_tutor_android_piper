@@ -15,8 +15,10 @@ nix develop -c ./scripts/run_linux.sh
 Download `coursera-tutor-v8-linux-x86_64.tar.gz` from GitHub Actions/Releases, extract it, and run:
 ```zsh
 tar -xzf coursera-tutor-v8-linux-x86_64.tar.gz
-nix run . -- ./coursera-tutor-linux
+./coursera-tutor-linux/coursera-tutor
 ```
+
+On NixOS, use `nix run . -- ./coursera-tutor-linux` instead so the flake supplies the required host libraries.
 
 ### Option 3: Declarative Install in `configuration.nix` or `home.nix`
 `packaging/nixos/package.nix` uses `autoPatchelfHook` and `wrapGAppsHook3` to patch all shared libraries and wire `espeak-ng` + `zenity` cleanly:
@@ -44,7 +46,7 @@ nix-shell -p appimage-run --run "appimage-run CourseraTutor-v8-x86_64.AppImage"
 | **Debian / Ubuntu / Mint / Pop!_OS** | `sudo apt install ./coursera-tutor-v8-amd64.deb` |
 | **Fedora / RHEL / openSUSE** | `sudo dnf install ./coursera-tutor-v8-x86_64.rpm` *(or `sudo zypper install`)* |
 | **Arch / EndeavourOS / Manjaro** | `sudo pacman -U ./coursera-tutor-v8-x86_64.pkg.tar.zst` *(or `makepkg -si` in `packaging/arch/`)* |
-| **Alpine Linux** | `sudo apk add --allow-untrusted ./coursera-tutor-v8-x86_64.apk` |
+| **Alpine Linux** | `sudo apk add --allow-untrusted ./coursera-tutor-v8-x86_64.apk` (Alpine package, not Android APK) |
 
 ---
 

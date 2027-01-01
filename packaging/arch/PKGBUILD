@@ -4,11 +4,11 @@ pkgver=8.0.0
 pkgrel=1
 pkgdesc="100% Offline Rust + Flutter Study Studio (Artefact Desk + YouTube Player)"
 arch=('x86_64')
-url="https://github.com/coursera-tutor/coursera-tutor"
+url="https://github.com/Aniruddha2010d/coursera_tutor_android_piper"
 license=('MIT')
 depends=('gtk3' 'libepoxy')
 optdepends=('espeak-ng: offline fallback TTS' 'zenity: native file picker')
-source=("coursera-tutor-v${pkgver}-linux-x86_64.tar.gz")
+source=("coursera-tutor-v${pkgver}-linux-x86_64.tar.gz::https://github.com/Aniruddha2010d/coursera_tutor_android_piper/releases/download/v${pkgver}/coursera-tutor-v8-linux-x86_64.tar.gz")
 sha256sums=('SKIP')
 
 package() {

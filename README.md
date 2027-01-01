@@ -46,7 +46,7 @@ Every push to `main` or `v*` tag automatically builds installable packages via G
 | **Debian / Ubuntu / Mint** | `coursera-tutor-v8-amd64.deb` | `packaging/nfpm.yaml` |
 | **Fedora / openSUSE / RHEL** | `coursera-tutor-v8-x86_64.rpm` | `packaging/nfpm.yaml` |
 | **Arch / EndeavourOS / Manjaro** | `coursera-tutor-v8-x86_64.pkg.tar.zst` · `packaging/arch/PKGBUILD` | `packaging/nfpm.yaml` |
-| **Alpine Linux** | `coursera-tutor-v8-x86_64.apk` | `packaging/nfpm.yaml` |
+| **Alpine Linux** | `coursera-tutor-v8-x86_64.apk` (Alpine package, not Android APK) | `packaging/nfpm.yaml` |
 
 ---
 
