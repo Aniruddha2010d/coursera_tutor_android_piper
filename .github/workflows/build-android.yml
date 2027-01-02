@@ -38,10 +38,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Flutter (Stable)
+      - name: Setup Flutter (Stable 3.35.7)
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          flutter-version: 3.35.7
           cache: true
 
       - name: Setup Rust + Android Targets
@@ -91,16 +92,16 @@ jobs:
           curl -fSL "$AAR_URL" -o android/app/libs/sherpa-onnx.aar
           test -s android/app/libs/sherpa-onnx.aar
       
-      - name: Setup Gradle 9.3.1
+      - name: Setup Gradle 8.11.1
         uses: gradle/gradle-build-action@v2
         with:
-          gradle-version: 9.3.1
+          gradle-version: 8.11.1
       
       - name: Bootstrap Missing andoid/gradlew
         run: |
           if [ ! -f android/gradlew ]; then
             mkdir -p /tmp/gw && touch /tmp/gw/settings.gradle
-            (cd /tmp/gw && gradle wrapper --gradle-version 9.3.1)
+            (cd /tmp/gw && gradle wrapper --gradle-version 8.11.1)
             cp -r /tmp/gw/gradlew /tmp/gw/gradlew.bat /tmp/gw/gradle android/
             chmod +x android/gradlew
             rm -rf /tmp/gw
