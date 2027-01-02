@@ -37,8 +37,8 @@ jobs:
       - name: Build & Test Native Rust Core (x86_64)
         working-directory: rust_core
         run: |
-          cargo test
-          cargo build --release
+          cargo test --locked
+          cargo build --locked --release
 
       - name: Build Flutter Linux Release Bundle
         run: |
@@ -67,6 +67,13 @@ jobs:
         run: |
           mkdir -p /tmp/tb/coursera-tutor-linux
           cp -r dist_stage/opt/coursera-tutor/* /tmp/tb/coursera-tutor-linux/
+          cat << 'EOF' > /tmp/tb/coursera-tutor-linux/coursera-tutor
+          #!/bin/sh
+          HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$HERE/lib:${LD_LIBRARY_PATH:-}"
+          exec "$HERE/coursera_tutor" "$@"
+          EOF
+          chmod +x /tmp/tb/coursera-tutor-linux/coursera-tutor
           (cd /tmp/tb && tar -czf "$GITHUB_WORKSPACE/dist_linux/coursera-tutor-v8-linux-x86_64.tar.gz" coursera-tutor-linux)
 
       - name: Package 2 — DEB, RPM, Arch (.pkg.tar.zst) & Alpine (.apk) via nFPM
