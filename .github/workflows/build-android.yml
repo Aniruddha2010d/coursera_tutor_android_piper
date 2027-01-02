@@ -83,8 +83,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p android/app/libs
-          AAR_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest" | python3 -c 'import sys, json; assets = json.load(sys.stdin).get("assets", []); cands = [a["browser_download_url"] for a in assets if a["name"].endswith(".aar") and "fdroid" not in a["name"].lower()] or [a["browser_download_url"] for a in assets if a["name"].endswith(".aar")]; print(cands[0] if cands else "")')
+          AAR_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases?per_page=100" | python3 -c 'import json, re, sys; releases = json.load(sys.stdin); assets = [asset for release in releases if not release.get("draft") and not release.get("prerelease") for asset in release.get("assets", []) if re.fullmatch(r"sherpa-onnx-[0-9][^/]*\.aar", asset["name"]) and not asset["name"].endswith("-rknn.aar")]; print(assets[0]["browser_download_url"] if assets else "")')
+          if [ -z "$AAR_URL" ]; then
+            echo "::error::No stable sherpa-onnx Android AAR was found in the latest 100 releases."
+            exit 1
+          fi
           curl -fSL "$AAR_URL" -o android/app/libs/sherpa-onnx.aar
+          test -s android/app/libs/sherpa-onnx.aar
       
       - name: Setup Gradle 8.11.1
         uses: gradle/gradle-build-action@v2
