@@ -72,10 +72,11 @@ jobs:
       - name: Compile libtutor_core.so (arm64-v8a & armeabi-v7a, 16KB aligned)
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           mkdir -p android/app/src/main/jniLibs
-          (cd rust_core && cargo ndk -t arm64-v8a -t armeabi-v7a -p 26 -o ../android/app/src/main/jniLibs build --release)
+          (cd rust_core && cargo ndk -t arm64-v8a -t armeabi-v7a --platform 26 -o ../android/app/src/main/jniLibs build --release)
 
       - name: Download Official sherpa-onnx Android AAR
         env:
