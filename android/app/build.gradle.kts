@@ -11,7 +11,7 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() && File(releaseKeys
 
 android {
     namespace = "com.tutor.coursera"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "27.0.12077973"
 
     defaultConfig {
