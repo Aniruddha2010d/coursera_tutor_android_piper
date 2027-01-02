@@ -60,22 +60,14 @@ class MainActivity : FlutterActivity(), EngineListener {
         piperEngine.addListener(this)
         setupMediaSession()
 
-        // First-launch extraction of APK-bundled shredded Kokoro -> instant startup
+        // Install bundled assets in the background, but defer loading the native
+        // ONNX model until narration starts to keep startup memory bounded.
         ioExecutor.execute {
             val bundled = BundledVoiceInstaller.ensureInstalled(applicationContext) { pct, msg ->
                 emit("bundledVoiceProgress", JSONObject().put("percent", pct).put("message", msg))
             }
-            if (bundled.freshlyExtracted) {
-                emit("bundledVoiceProgress", JSONObject().put("percent", 100).put("done", true).put("message", "${bundled.displayName} ready"))
-            }
-            piperEngine.initializeAsync(modelDir = bundled.modelDir) { ok, desc ->
-                emit("ttsReady", JSONObject().apply {
-                    put("ok", ok)
-                    put("bundledInstalled", bundled.available)
-                    if (desc != null) put("model", desc.toJson())
-                    put("snapshot", piperEngine.getSnapshot().toJson())
-                })
-            }
+            val message = if (bundled.available) "${bundled.displayName} ready" else "No built-in voice installed"
+            emit("bundledVoiceProgress", JSONObject().put("percent", 100).put("done", true).put("message", message))
         }
     }
 

@@ -76,7 +76,7 @@ jobs:
           /tmp/nfpm package --config packaging/nfpm.yaml --packager deb --target dist_linux/coursera-tutor-v8-amd64.deb
           /tmp/nfpm package --config packaging/nfpm.yaml --packager rpm --target dist_linux/coursera-tutor-v8-x86_64.rpm
           /tmp/nfpm package --config packaging/nfpm.yaml --packager archlinux --target dist_linux/coursera-tutor-v8-x86_64.pkg.tar.zst
-          /tmp/nfpm package --config packaging/nfpm.yaml --packager apk --target dist_linux/coursera-tutor-v8-x86_64.apk
+          /tmp/nfpm package --config packaging/nfpm.yaml --packager apk --target dist_linux/coursera-tutor-v8-x86_64-alpine.apk
 
       - name: Package 3 — Universal AppImage (Works on NixOS via appimage-run + Any Distro)
         run: |
