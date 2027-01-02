@@ -38,10 +38,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Flutter (Stable)
+      - name: Setup Flutter (Stable 3.35.7)
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          flutter-version: 3.35.7
           cache: true
 
       - name: Setup Rust + Android Targets
@@ -72,34 +73,25 @@ jobs:
       - name: Compile libtutor_core.so (arm64-v8a & armeabi-v7a, 16KB aligned)
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           mkdir -p android/app/src/main/jniLibs
-          (cd rust_core && cargo ndk -t arm64-v8a -t armeabi-v7a -p 26 -o ../android/app/src/main/jniLibs build --release)
+          (cd rust_core && cargo ndk -t arm64-v8a -t armeabi-v7a --platform 26 -o ../android/app/src/main/jniLibs build --release)
 
       - name: Download Official sherpa-onnx Android AAR
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p android/app/libs
-          AAR_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest" | python3 -c 'import sys, json; assets = json.load(sys.stdin).get("assets", []); cands = [a["browser_download_url"] for a in assets if a["name"].endswith(".aar") and "fdroid" not in a["name"].lower()] or [a["browser_download_url"] for a in assets if a["name"].endswith(".aar")]; print(cands[0] if cands else "")')
-          curl -fSL "$AAR_URL" -o android/app/libs/sherpa-onnx.aar
+          curl --fail --location --retry 3 --retry-all-errors --http1.1 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar" \
+            -o android/app/libs/sherpa-onnx.aar
+          test -s android/app/libs/sherpa-onnx.aar
       
       - name: Setup Gradle 8.11.1
         uses: gradle/gradle-build-action@v2
         with:
           gradle-version: 8.11.1
       
-      - name: Bootstrap Missing andoid/gradlew
-        run: |
-          if [ ! -f android/gradlew ]; then
-            mkdir -p /tmp/gw && touch /tmp/gw/settings.gradle
-            (cd /tmp/gw && gradle wrapper --gradle-version 8.11.1)
-            cp -r /tmp/gw/gradlew /tmp/gw/gradlew.bat /tmp/gw/gradle android/
-            chmod +x android/gradlew
-            rm -rf /tmp/gw
-          fi
-
       - name: Flutter Pub Get & Analyze
         run: |
           flutter pub get
@@ -114,44 +106,39 @@ jobs:
             echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Flavor 1 — Lite APK (No Embedded ONNX Weights)
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          mkdir -p dist_apks
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk dist_apks/coursera-tutor-v8-lite.apk
-
       - name: Cache Kokoro Source & Shred Into App Assets
         uses: actions/cache@v4
         with:
           path: .kokoro_cache
           key: kokoro-en-v0_19-archive-v1
 
-      - name: Shred Kokoro & Build Flavor 2 — Bundled APK
+      - name: Build Standalone Android APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          mkdir -p dist_apks
           python3 -m pip install --quiet onnx onnxruntime
           python3 tools/shred_kokoro_for_tutor.py \
             --auto-download \
             --speakers "${{ inputs.kokoro_speakers || '1,6' }}" \
             --bundle-into-app \
-            --report dist_apks/shred_analysis_report.json
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk dist_apks/coursera-tutor-v8-bundled-kokoro.apk
-          (cd dist_apks && sha256sum *.apk > SHA256SUMS-android.txt)
-          ls -lh dist_apks/
+            --report "${RUNNER_TEMP}/shred_analysis_report.json"
+          gradle -p android --no-daemon :app:assembleRelease
+          apk_path=android/app/build/outputs/apk/release/app-release.apk
+          if [ ! -s "$apk_path" ]; then
+            echo "::error::Gradle did not generate a standalone APK at $apk_path."
+            find android/app/build/outputs -type f -name '*.apk' -print
+            exit 1
+          fi
+          cp "$apk_path" dist_apks/coursera-tutor-v8-standalone.apk
 
-      - name: Upload Android APKs
+      - name: Upload Standalone Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: coursera-tutor-v8-android-apks
-          path: dist_apks/*
+          name: coursera-tutor-v8-standalone-apk
+          path: dist_apks/coursera-tutor-v8-standalone.apk
           retention-days: 30
 
       - name: Publish GitHub Release on Tag Push (v*)
@@ -159,4 +146,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: dist_apks/*
+          files: dist_apks/coursera-tutor-v8-standalone.apk
